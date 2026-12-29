@@ -1,0 +1,41 @@
+Initial generation
+
+Use case: infographic-diagram
+Create a high-resolution portrait 2:3 editorial process diagram for phone and web. Swiss typography, warm white paper, ink charcoal text, deep teal solid arrows for working paths and burnt orange dashed arrows exclusively for future. Bold large legible sans serif type, compact custom line illustrations, generous margins. Single vertical flow tracing a fictional message on one Mac. No em dashes, no extra text, no logos. Use the following copy exactly.
+
+Title “How Greg’s Memory 2027 works”
+Subtitle “Local Codex · One Mac” and prominent badge “Live capture OFF”
+Legend solid teal arrow “Working in the lab” and dashed orange arrow “Future”
+
+Top input row: wide pale teal speech bubble at left with heading “Fictional input” and quotation “Use blue for the cover.” and caption “Prompt and final reply or synthetic transcript replay”. Smaller pale orange box at right “Future” and “Automatic capture from real local Codex chats”. Draw a solid teal downward arrow from left and a dashed orange downward arrow from right, both entering the same full-width screening stage below.
+
+Then one continuous vertical sequence with five distinctive teal outlined icons on the left connected by SOLID teal downward arrows from each icon to the next. Aligned to their right print these bold headings with large regular body text. No numbers. No other branches.
+
+Shield icon: “Screen each event”
+“Check for sensitive text, gaps and duplicates. Keep app, project, conversation, turn and dates.”
+
+Database icon: “Save in PostgreSQL”
+“Store the permitted original text and a receipt.”
+
+Gear icon: “Process in the background”
+“On commit, a Rust worker applies narrow rules to the original words. The lab builds a summary with citations.”
+
+Terminal icon: “Resume in a fresh Codex CLI session”
+“Temporary read-only MCP access recalls the blue cover decision.”
+
+Pause icon: “Apply a correction”
+“Use green instead.”
+“Pause affected work. Keep completed steps.”
+Give the correction quote a small pale teal bubble.
+
+Separate footer with dashed orange arrow beside “Future” and “AI extraction · Semantic retrieval · Desktop integration”.
+
+Final edit
+
+Use case: text-localization
+Asset type: existing portrait infographic
+Input image 1 is the edit target. Preserve the full layout, crisp typography, warm white background, badges, graphic elements and all unchanged text. Replace ONLY these three text passages to illustrate a tested database example. Set these exact strings with correct uppercase DB endings, using sentence punctuation shown.
+1. In the upper left pale teal Fictional input box replace “Use blue for the cover.” with “I chose FernDB as the database.” Use curly quotation marks. Allow the sentence to fit by a modest reduction in size here only.
+2. Under Resume in a fresh Codex CLI session replace its body with the following sentence without quotation marks: Read-only MCP returns FernDB and its source.
+3. In the pale teal bubble under Apply a correction replace the existing quote with “We changed the database to JuniperDB.” Include the curly quotation marks, and widen this small bubble as needed.
+Keep every other word unchanged, especially Live capture OFF, PostgreSQL, the top headings, the lower caption Pause affected work. Keep completed steps. and the full footer. Maintain all solid teal down arrows on the working path and orange dashed arrows on the future path. Keep the full original 2:3 canvas, no clipping, no logos, no additional text.

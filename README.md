@@ -2,9 +2,9 @@
 
 This local Rust and PostgreSQL lab tests whether a new agent can tell what someone decided, cite the original conversation, and pick up unfinished work after the evidence changes.
 
-The [December 29 build map](docs/gregs-memory-2027-build-map-2026-12-29.png) shows the working prototype in solid teal and remaining local work in dashed orange. The active scope is Codex on one Mac. Claude and Gemini integration, cloud hosting and cross-device access are deferred until Greg reopens them.
+The [runtime diagram](docs/gregs-memory-2027-runtime-2026-12-29.png) follows a fictional choice from the first message to a fresh reader. Solid arrows show what works in the lab. Dashed arrows show future work. The [earlier build map](docs/gregs-memory-2027-build-map-2026-12-29.png) records the first 50 checks, before the interrupted capture exercise. The active scope is Codex on one Mac. Claude and Gemini integration, cloud hosting and cross-device access are deferred until Greg reopens them.
 
-**Use fictional examples only.** The operator supplies the speaker and role. The lab has no account authentication, secret filtering, live conversation hook or remote service. It runs a small set of English extraction rules. A successful example says nothing about arbitrary dialogue. The [project Pages](https://chatgpt.com/space/page_6b33fd8dae3c8191af96af51c880dac4) hold design decisions and [experiment results](https://chatgpt.com/space/page_a8db14a8e3fc8191abc166b63c8bbef2).
+**Use fictional examples only.** No live hook, file watcher, account authentication or remote service is installed. A small English grammar handles the exercises. Simulated intake screens for some sensitive text. It can miss a secret or exclude an ordinary message. The direct lab editor accepts operator-supplied roles and text without that screen. The [project Pages](https://chatgpt.com/space/page_6b33fd8dae3c8191af96af51c880dac4) hold design decisions and [experiment results](https://chatgpt.com/space/page_a8db14a8e3fc8191abc166b63c8bbef2).
 
 ## Run a handoff from a terminal
 
@@ -36,6 +36,40 @@ The next step is `prepare`. Repeating `complete` for `inventory` returns `record
 ```
 
 The completed step remains recorded. The database is now unavailable, so the next step is withheld.
+
+## Rehearse an interruption and restore
+
+With the lab running, use `python3 -B scripts/rehearse.py`. It creates two disposable databases and starts a new scripted read-only MCP client at each checkpoint. It makes no model calls. A separate trial used three fresh Codex CLI sessions to check what a reader would say.
+
+| Checkpoint | What a reader should see |
+| --- | --- |
+| Riley chooses FernDB and finishes inventory | Prepare the schema next. |
+| An interrupt arrives, then half a message | Leave the database unsettled and hold the next step. |
+| Restore into a second database | Inventory is complete and the transcript is still incomplete. |
+| The full transcript arrives twice | One new source waits for processing. |
+| A worker drains the queue | Riley switched to JuniperDB. Recheck the plan before preparing the schema. The separate forgotten turn stays gone. |
+
+## Inspect simulated capture
+
+To put the small fictional Atlas example in the running lab, use the following commands. Repeating the snapshot reuses the original source IDs.
+
+```sh
+./scripts/lab gm intake sync --project sim-atlas --session fiction-101 --at 2027-01-04T12:00:00Z < tests/fixtures/codex-lab/baseline.jsonl
+./scripts/lab gm intake status --project sim-atlas --session fiction-101
+./scripts/lab gm worker --drain
+./scripts/lab gm recall --project sim-atlas
+```
+
+- `intake hook` accepts one synthetic UserPromptSubmit, Stop or Interrupt envelope on standard input. It ignores the supplied transcript path. An optional `--hook-output` returns an empty JSON object on success so receipts stay out of the conversation. A normal receipt reports counts after the transaction commits. A worker wakes on a PostgreSQL notification and also checks every three seconds while idle. See [measured timings and limits](benchmarks/capture/README.md).
+- `sync` takes the complete synthetic transcript on standard input. It verifies the previously accepted prefix and processes new complete lines. A partial record, missing prompt or disputed delivery holds current conclusions. A matching original can resolve a dispute. A new ID never counts as permission to switch projects. The example uses `/demo/Atlas`. The `--no-project` variant uses `/demo/Personal` and a separate reading scope for each conversation.
+- Use a `sim-` project and `fiction-` session for every intake operation. Supply a fictional UTC receipt time with `--at` for hook, sync and resume. `pause` skips new material. `resume` needs a complete snapshot to skip the paused interval. Late hooks without an original timestamp must wait for the transcript. The lab accepts up to 64 KiB per record and 8 MiB per snapshot.
+- `forget --source-id ID` removes the simulated turn and its reply from current lab rows. Opaque markers prevent reintroduction on replay. This does not erase original transcripts, past exports, old database pages, logs or backups. If the full transcript reveals an attachment a text-only hook omitted, a provisional copy may have been visible before reconciliation. Real collection remains off.
+
+## Browse PostgreSQL on this Mac
+
+In TablePlus, open **Greg’s Memory 2027 · Read only**, choose the **browse** schema at the lower left and open **sources**. The `body` column holds original text, `claims` shows what the worker extracted and `locations` traces a source to its conversation. Each revision has a row. Summaries are rebuilt on read. The nine views reflect current data and omit withdrawn sources. The profile sees all fictional lab projects. It is a convenience for the local operator and supplies no isolation between users on the same Mac account.
+
+On a new initialized checkout, `./scripts/lab enable-reader` optionally creates the local reader role and views once. Use the socket directory printed by that command as the PostgreSQL host, port `57327`, database `gm27_lab`, user `gm_reader` and no password in this socket-only lab. The server accepts no TCP connections. The optional views and grants stay out of backups so the receiving machine can create its own reader. Leave the cluster files managed by PostgreSQL.
 
 ## Run other checks
 

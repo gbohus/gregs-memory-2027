@@ -188,7 +188,9 @@ def scratch_database():
 
 
 def dump(stream):
-    pg("pg_dump", "-w", "-Fc", "-d", LAB, stdout=stream)
+    # Local viewer grants reference a role that may not exist on a new host.
+    # The browse schema contains only views of gm, never the underlying data.
+    pg("pg_dump", "-w", "-Fc", "--exclude-schema=browse", "-d", LAB, stdout=stream)
     stream.flush()
     os.fsync(stream.fileno())
 
@@ -258,6 +260,7 @@ def main():
     serve.add_argument("--port", type=int, default=7717)
     commands.add_parser("gm", help="Build and run gm with the remaining arguments", add_help=False)
     commands.add_parser("test", help="Run all tests against a fresh disposable database")
+    commands.add_parser("enable-reader", help="Set up optional read-only database views once")
     save = commands.add_parser("backup", help="Write a new private archive without overwriting")
     save.add_argument("destination", metavar="NEW_FILE", type=Path)
     commands.add_parser("restore-check", help="Restore a fresh dump and compare data privately")
@@ -271,6 +274,16 @@ def main():
         return backup(args.destination)
     if args.action == "restore-check":
         return restore_check()
+    if args.action == "enable-reader":
+        require(query("SELECT to_regclass('gm.intake_sessions') IS NOT NULL", LAB).strip() == b"t",
+                "Initialize the schema with ./scripts/lab gm init first.")
+        require(query("""SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname='gm_reader')
+                         AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='browse')""",
+                      LAB).strip() == b"t",
+                "The gm_reader role or browse schema already exists. Left it unchanged.")
+        query((ROOT / "scripts/reader.sql").read_text(), LAB)
+        print(f"Reader ready. Socket {RUN}, port {PORT}, database {LAB}, user gm_reader, schema browse.")
+        return
     run("cargo", "build", "--locked")
     if args.action == "test":
         with scratch_database() as database:

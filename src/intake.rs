@@ -1,0 +1,338 @@
+//! Local Codex rehearsal. The operator supplies fictional hook envelopes or a
+//! complete synthetic transcript snapshot on stdin. No user files are opened.
+mod deliveries;
+mod hooks;
+mod privacy;
+mod transcript;
+
+use crate::store::{Store, valid_id};
+use anyhow::{Result, ensure};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tokio_postgres::Transaction;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Conflicting deliveries for one message. Check the original transcript.")]
+struct Mismatch {
+    source_id: String,
+    on: NaiveDate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Prompt,
+    Answer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Event {
+    Message {
+        turn: String,
+        part: Part,
+        text: String,
+        native_id: Option<String>,
+        sent_at: Option<DateTime<Utc>>,
+    },
+    Missing {
+        turn: String,
+        part: Part,
+    },
+    Excluded {
+        turn: String,
+        part: Part,
+    },
+    Interrupted {
+        turn: String,
+    },
+    Ignore,
+}
+
+pub const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
+pub const MAX_EVENT: usize = 64 * 1024;
+
+/// The namespace is independent of the project in the source application.
+/// The only allowed origins are the two fictional workspaces below.
+pub struct Session<'a> {
+    pub project: &'a str,
+    pub id: &'a str,
+    pub projectless: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Action<'a> {
+    Hook(&'a [u8], DateTime<Utc>),
+    Sync(&'a [u8], DateTime<Utc>),
+    Pause,
+    Resume(&'a [u8], DateTime<Utc>),
+    Forget(&'a str),
+    Status,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    pub paused: bool,
+    pub offset: usize,
+    pub partial: bool,
+    pub stored: i64,
+    pub filtered: i64,
+    pub skipped: i64,
+    pub forgotten: i64,
+    pub missing: i64,
+    pub interrupted: i64,
+    pub conflicts: i64,
+}
+
+struct Cursor {
+    offset: usize,
+    digest: Option<Vec<u8>>,
+    active_turn: Option<String>,
+    partial: bool,
+    paused: bool,
+    resume_after: Option<DateTime<Utc>>,
+}
+
+impl Session<'_> {
+    fn cwd(&self) -> &'static str {
+        if self.projectless {
+            "/demo/Personal"
+        } else {
+            "/demo/Atlas"
+        }
+    }
+
+    pub async fn apply(&self, db: &Store, action: Action<'_>) -> Result<Status> {
+        valid_id(self.project)?;
+        valid_id(self.id)?;
+        ensure!(
+            self.project.starts_with("sim-")
+                && self.project.len() > 4
+                && self.id.starts_with("fiction-")
+                && self.id.len() > 8,
+            "Only sim- projects and fiction- sessions are supported"
+        );
+        let mut client = db.client().await?;
+        let tx = client.transaction().await?;
+        if !matches!(
+            action,
+            Action::Status | Action::Forget(_) | Action::Resume(..)
+        ) {
+            let created = tx
+                .execute(
+                    "INSERT INTO gm.intake_sessions(session_id,project,projectless)
+               VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+                    &[&self.id, &self.project, &self.projectless],
+                )
+                .await?;
+            if created != 0 {
+                // Only new bindings need a namespace lock. Projectless
+                // conversations use their own private reading scope.
+                tx.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1,270030))",
+                    &[&self.project],
+                )
+                .await?;
+                ensure!(
+                    tx.query_opt(
+                        "SELECT 1 FROM gm.intake_sessions
+                    WHERE project=$1 AND session_id<>$2 AND (projectless OR $3)
+                    LIMIT 1",
+                        &[&self.project, &self.id, &self.projectless]
+                    )
+                    .await?
+                    .is_none(),
+                    "A projectless conversation needs its own reading scope"
+                );
+            }
+        }
+        // Serialize only this session. A message, exclusion and cursor commit
+        // together. Failure rolls back the entire input batch.
+        let row = tx.query_opt("SELECT cursor_bytes,prefix_digest,active_turn,partial,paused,resume_after
+            FROM gm.intake_sessions WHERE session_id=$1 AND project=$2 AND projectless=$3 FOR UPDATE",
+            &[&self.id,&self.project,&self.projectless]).await?
+            .ok_or_else(||anyhow::anyhow!("No matching fictional session"))?;
+        let mut state = Cursor {
+            offset: usize::try_from(row.try_get::<_, i64>(0)?)?,
+            digest: row.try_get(1)?,
+            active_turn: row.try_get(2)?,
+            partial: row.try_get(3)?,
+            paused: row.try_get(4)?,
+            resume_after: row.try_get(5)?,
+        };
+        let seen = match action {
+            Action::Sync(_, at) | Action::Resume(_, at) => Some(at.date_naive()),
+            _ => None,
+        };
+        tx.batch_execute("SAVEPOINT incoming").await?;
+        let outcome: Result<()> = async {
+            match action {
+                Action::Hook(bytes, at) => {
+                    let event = hooks::parse(bytes, self.id, self.cwd())?;
+                    self.apply_event(&tx, &state, event, at, false).await?;
+                }
+                Action::Sync(bytes, at) | Action::Resume(bytes, at) => {
+                    let resuming = matches!(action, Action::Resume(..));
+                    ensure!(!resuming || state.paused, "The session is not paused");
+                    self.reconcile(&tx, &mut state, bytes, at).await?;
+                    if resuming {
+                        ensure!(
+                            state.offset > 0 && !state.partial,
+                            "Resume needs a complete transcript boundary"
+                        );
+                        ensure!(
+                            state.resume_after.is_none_or(|prior| at >= prior),
+                            "Clock moved before the last resume"
+                        );
+                        state.resume_after = Some(at);
+                        state.paused = false;
+                    }
+                }
+                Action::Pause => state.paused = true,
+                Action::Forget(id) => self.forget(&tx, id).await?,
+                Action::Status => {}
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = outcome {
+            if let Some(mismatch) = error.downcast_ref::<Mismatch>() {
+                // Reject every message in this batch. Preserve only a marker
+                // against an already stored source so stale answers are held.
+                tx.batch_execute("ROLLBACK TO SAVEPOINT incoming").await?;
+                tx.execute(
+                    "UPDATE gm.intake_slots SET conflict_since=COALESCE(conflict_since,$3)
+                    WHERE session_id=$1 AND source_id=$2 AND state='stored'",
+                    &[&self.id, &mismatch.source_id, &mismatch.on],
+                )
+                .await?;
+                tx.commit().await?;
+            }
+            return Err(error);
+        }
+        if matches!(
+            action,
+            Action::Sync(..) | Action::Resume(..) | Action::Pause
+        ) {
+            tx.execute(
+                "UPDATE gm.intake_sessions SET cursor_bytes=$2,prefix_digest=$3,
+                active_turn=$4,partial=$5,paused=$6,resume_after=$7,
+                partial_since=CASE WHEN $5 THEN COALESCE(partial_since,$8::date) END WHERE session_id=$1",
+                &[
+                    &self.id,
+                    &(state.offset as i64),
+                    &state.digest,
+                    &state.active_turn,
+                    &state.partial,
+                    &state.paused,
+                    &state.resume_after,
+                    &seen,
+                ],
+            )
+            .await?;
+        }
+        let counts = tx
+            .query_one(
+                "SELECT
+            count(*) FILTER(WHERE state='stored'),count(*) FILTER(WHERE state='filtered'),
+            count(*) FILTER(WHERE state='paused'),count(*) FILTER(WHERE state='forgotten'),
+            count(*) FILTER(WHERE state='missing'),count(*) FILTER(WHERE state='interrupted'),
+            count(conflict_since)
+            FROM gm.intake_slots WHERE session_id=$1",
+                &[&self.id],
+            )
+            .await?;
+        let status = Status {
+            paused: state.paused,
+            partial: state.partial,
+            offset: state.offset,
+            stored: counts.try_get(0)?,
+            filtered: counts.try_get(1)?,
+            skipped: counts.try_get(2)?,
+            forgotten: counts.try_get(3)?,
+            missing: counts.try_get(4)?,
+            interrupted: counts.try_get(5)?,
+            conflicts: counts.try_get(6)?,
+        };
+        tx.commit().await?;
+        Ok(status)
+    }
+
+    async fn reconcile(
+        &self,
+        tx: &Transaction<'_>,
+        state: &mut Cursor,
+        bytes: &[u8],
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        ensure!((1..=9999).contains(&at.year()), "Unsupported receipt date");
+        ensure!(
+            bytes.len() <= MAX_SNAPSHOT,
+            "Snapshot exceeds the fictional lab limit"
+        );
+        ensure!(bytes.len() >= state.offset, "Transcript was shortened");
+        let mut digest = Sha256::new();
+        digest.update(&bytes[..state.offset]);
+        if let Some(prior) = &state.digest {
+            ensure!(
+                digest.clone().finalize().as_slice() == prior.as_slice(),
+                "Transcript prefix changed"
+            );
+        }
+        // Re-sending just the old prefix cannot close a previously observed gap.
+        if state.partial && bytes.len() == state.offset {
+            return Ok(());
+        }
+        // A late hook can dispute a turn already behind the cursor. Recheck
+        // only disputed messages, and only within the verified original bytes.
+        // The normal path still parses just the suffix.
+        if state.offset > 0 && !state.paused {
+            let disputed = tx
+                .query(
+                    "SELECT turn_id,part FROM gm.intake_slots
+                 WHERE session_id=$1 AND conflict_since IS NOT NULL",
+                    &[&self.id],
+                )
+                .await?;
+            if !disputed.is_empty() {
+                let mut turns = std::collections::HashSet::new();
+                for row in &disputed {
+                    turns.insert((row.try_get::<_, &str>(0)?, row.try_get::<_, &str>(1)?));
+                }
+                let mut active = None;
+                for (i, chunk) in bytes[..state.offset]
+                    .split_inclusive(|b| *b == b'\n')
+                    .enumerate()
+                {
+                    let event = transcript::parse(chunk, self.id, self.cwd(), i == 0, &mut active)?;
+                    if let Event::Message { turn, part, .. } = &event
+                        && turns.contains(&(turn.as_str(), part.key()))
+                    {
+                        self.apply_event(tx, state, event, at, true).await?;
+                    }
+                }
+            }
+        }
+        state.partial = false;
+        for chunk in bytes[state.offset..].split_inclusive(|b| *b == b'\n') {
+            ensure!(chunk.len() <= MAX_EVENT, "Transcript record is too large");
+            if !chunk.ends_with(b"\n") {
+                state.partial = true;
+                break;
+            }
+            let event = transcript::parse(
+                chunk,
+                self.id,
+                self.cwd(),
+                state.offset == 0,
+                &mut state.active_turn,
+            )?;
+            self.apply_event(tx, state, event, at, true).await?;
+            digest.update(chunk);
+            state.offset += chunk.len();
+        }
+        if state.offset > 0 {
+            state.digest = Some(digest.finalize().to_vec());
+        }
+        Ok(())
+    }
+}

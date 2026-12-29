@@ -16,6 +16,7 @@ fn validate(origin: &Origin) -> Result<()> {
     ]
     .into_iter()
     .chain(origin.project_id.iter())
+    .chain(origin.turn_id.iter())
     {
         valid_id(id)?;
     }

@@ -76,6 +76,7 @@ function identifiers(origin, item) {
   field("Workspace", origin.workspace, origin.workspace_id);
   field("Project", origin.project || "No project", origin.project_id);
   field("Conversation", origin.conversation, origin.conversation_id);
+  if (origin.turn_id) field("Turn", origin.turn_id);
   field("Message ID", origin.message_id);
   if (origin.sent_at) field("Original time", origin.sent_at.replace("T", " ").replace("Z", " UTC"));
   if (item) {
@@ -160,8 +161,10 @@ function drawMessages() {
     body.append(name, element("p", "utterance", item.text), item.origin ? sourceDetails(item, dates) : dates);
     const tools = element("div", "tools");
     const edit = action("edit", "Edit message " + stamp(item), () => openEditor(item));
-    edit.disabled = filtered() || snapshot.pending > 0;
-    if (edit.disabled) edit.title = filtered() ? "Choose Latest to edit" : "Waiting for the latest revision";
+    const fromIntake = snapshot.project.startsWith("sim-");
+    edit.disabled = fromIntake || filtered() || snapshot.pending > 0;
+    if (edit.disabled) edit.title = fromIntake ? "Use the original synthetic stream to make changes"
+      : filtered() ? "Choose Latest to edit" : "Waiting for the latest revision";
     tools.append(edit, action("restrict", "Restrict source " + item.source_id, () => {
       activeSource = item;
       byId("restriction-description").textContent =
@@ -282,13 +285,18 @@ function drawAnswers() {
   const warnings = [];
   if (pending) warnings.push(pending + " pending");
   if (failed) warnings.push(failed + " failed");
+  if (snapshot.awaiting_transcript) warnings.push("Waiting for source");
+  if (snapshot.excluded) warnings.push("Partial history");
   status.textContent = warnings.length ? warnings.join(" · ") : filtered() ? "Historical" : "Current";
   status.className = warnings.length ? "working" : "ready";
   answers.replaceChildren();
   if (snapshot.summary?.length && !warnings.length) answers.append(briefing());
   if (warnings.length) {
     const notice = snapshot.answers.length ? "Provisional view. " : "Answers are paused. ";
-    answers.append(element("p", "notice", notice + (pending
+    answers.append(element("p", "notice", notice + (snapshot.awaiting_transcript
+      ? "A turn is incomplete or its deliveries disagree. Recheck the transcript."
+      : snapshot.excluded && !failed && !pending ? "Some dialogue is outside the available history."
+      : pending
       ? "Updates are processing in the background."
       : "Some messages could not be processed.")));
   } else if (!snapshot.answers.length) {
@@ -360,7 +368,7 @@ async function recall() {
       drawMessages();
       drawAnswers();
     }
-    byId("add-message").disabled = false;
+    byId("add-message").disabled = result.project.startsWith("sim-");
     if (result.pending) poll = setTimeout(recall, 500);
   } catch (error) {
     if (current !== generation) return;

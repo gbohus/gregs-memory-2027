@@ -169,11 +169,23 @@ impl Store {
 
     pub(crate) async fn client(&self) -> Result<Client> {
         let permit = self.limit.clone().acquire_owned().await?;
-        let (client, connection) = self.config.connect(NoTls).await?;
+        let (client, mut connection) = self.config.connect(NoTls).await?;
+        let wake = self.wake.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if connection.await.is_err() {
-                eprintln!("PostgreSQL connection closed unexpectedly.");
+            while let Some(msg) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+                match msg {
+                    Ok(tokio_postgres::AsyncMessage::Notification(n))
+                        if n.channel() == "gm_pending" =>
+                    {
+                        wake.notify_one()
+                    }
+                    Err(_) => {
+                        eprintln!("PostgreSQL connection closed unexpectedly.");
+                        break;
+                    }
+                    _ => {}
+                }
             }
         });
         Ok(client)
@@ -186,6 +198,8 @@ impl Store {
         tx.batch_execute(include_str!("../sql/002_locations.sql"))
             .await?;
         tx.batch_execute(include_str!("../sql/003_handoffs.sql"))
+            .await?;
+        tx.batch_execute(include_str!("../sql/004_intake.sql"))
             .await?;
         // Rebuild from the original messages when interpretation changes. Never
         // expose a result from an earlier parser while a repair is pending.
@@ -223,8 +237,8 @@ impl Store {
         inputs: &[Capture],
         quote: Option<(&str, &Origin, NaiveDate)>,
     ) -> Result<Vec<Receipt>> {
-        for input in inputs {
-            validate(input)?;
+        if inputs.iter().any(|c| c.message.project.starts_with("sim-")) {
+            return Err(LabError::Invalid("Use the fictional intake for this project.").into());
         }
         let mut db = self.client().await?;
         let tx = db.transaction().await?;
@@ -247,16 +261,30 @@ impl Store {
     pub async fn revoke(&self, project: &str, source: &str) -> Result<bool> {
         valid_id(project)?;
         valid_id(source)?;
-        let db = self.client().await?;
-        // A visibility change. Keep the tombstone so retries cannot restore a source.
-        Ok(db
+        let mut db = self.client().await?;
+        let tx = db.transaction().await?;
+        // Serialize withdrawal with an arriving final reply. A reply can
+        // repeat its parent prompt. Hiding only the reply leaves the prompt.
+        tx.query_opt(
+            "SELECT i.session_id FROM gm.intake_sessions i
+              JOIN gm.intake_slots s USING(session_id)
+              WHERE i.project=$1 AND s.source_id=$2 FOR UPDATE OF i",
+            &[&project, &source],
+        )
+        .await?;
+        let count = tx
             .execute(
                 "UPDATE gm.origins SET revoked_at = COALESCE(revoked_at,clock_timestamp())
-             WHERE project=$1 AND source_id=$2",
+             WHERE project=$1 AND (source_id=$2 OR source_id IN (
+                 SELECT a.source_id FROM gm.intake_slots p
+                 JOIN gm.intake_slots a USING(session_id,turn_id)
+                 JOIN gm.intake_sessions i USING(session_id)
+                 WHERE i.project=$1 AND p.source_id=$2 AND p.part='prompt' AND a.part='answer'))",
                 &[&project, &source],
             )
-            .await?
-            > 0)
+            .await?;
+        tx.commit().await?;
+        Ok(count > 0)
     }
 
     pub async fn process_one(&self) -> Result<bool> {
@@ -264,14 +292,30 @@ impl Store {
         let tx = db.transaction().await?;
         // The row lock is also the work lease. A crash rolls back the result and
         // releases the lock. Other workers can claim other rows in the meantime.
-        let row = tx.query_opt(
-            "SELECT s.*,o.speaker,o.role FROM gm.sources s JOIN gm.origins o USING(project,source_id)
+        let row = tx
+            .query_opt(
+                "SELECT s.*,o.speaker,o.role,i.projectless
+             FROM gm.sources s JOIN gm.origins o USING(project,source_id)
+             LEFT JOIN gm.intake_slots slot ON slot.source_id=s.source_id
+             LEFT JOIN gm.intake_sessions i ON i.session_id=slot.session_id AND i.project=s.project
              WHERE s.state='pending' AND o.revoked_at IS NULL
              ORDER BY s.recorded_at,s.project,s.source_id,s.revision LIMIT 1
-             FOR UPDATE OF s SKIP LOCKED", &[]).await?;
+             FOR UPDATE OF s SKIP LOCKED",
+                &[],
+            )
+            .await?;
         let Some(row) = row else { return Ok(false) };
         let m = read_source(&row)?;
-        let message = m.clone();
+        let mut message = m.clone();
+        // Only the trusted fixture supplies a display name. The lab
+        // namespace still governs storage and access.
+        if let Some(projectless) = row.try_get::<_, Option<bool>>("projectless")? {
+            message.project = if projectless {
+                String::new()
+            } else {
+                "Atlas".into()
+            };
+        }
         let result = tokio::task::spawn_blocking(move || extract(&message)).await;
         let state = if result.is_ok() { "ready" } else { "failed" };
         let claims = result.ok().map(Json);
@@ -292,24 +336,42 @@ impl Store {
     }
 
     pub async fn worker(&self) {
+        let mut listener: Option<Client> = None;
         loop {
+            // Subscribe before inspecting the queue. Notifications contain no
+            // evidence. Rows are durable and remain the only source of work.
+            if listener.as_ref().is_none_or(Client::is_closed) {
+                listener = match self.client().await {
+                    Ok(c) if c.batch_execute("LISTEN gm_pending").await.is_ok() => Some(c),
+                    _ => None,
+                };
+            }
             match self.process_one().await {
                 Ok(true) => continue,
                 Err(_) => eprintln!("Worker unavailable. Pending evidence will be retried."),
                 Ok(false) => {}
             }
-            // In-process writes wake us immediately. Poll for external writes too.
+            // Recheck even if the listener drops or a notification was missed.
             let _ = tokio::time::timeout(Duration::from_secs(3), self.wake.notified()).await;
         }
     }
 
     pub async fn recall(&self, project: &str, lens: Lens) -> Result<Snapshot> {
-        let db = self.client().await?;
-        snapshot(&db, project, lens).await
+        let mut db = self.client().await?;
+        let tx = db
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let result = snapshot(&tx, project, lens).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 }
 
-async fn insert_source(tx: &Transaction<'_>, input: &Capture) -> Result<Receipt> {
+pub(crate) async fn insert_source(tx: &Transaction<'_>, input: &Capture) -> Result<Receipt> {
+    validate(input)?;
     let m = &input.message;
     let role = m.role.label();
     // One lock per origin. Different origins can be written in parallel.
@@ -395,6 +457,7 @@ async fn insert_source(tx: &Transaction<'_>, input: &Capture) -> Result<Receipt>
     } else if inserted == 0 {
         "duplicate"
     } else {
+        tx.batch_execute("NOTIFY gm_pending").await?;
         "accepted"
     };
     Ok(Receipt {
@@ -419,9 +482,21 @@ pub(crate) async fn snapshot(
     {
         return Err(LabError::Invalid("Use calendar dates from year 1 through 9999.").into());
     }
+    let coverage=db.query_one(
+        "SELECT COALESCE(bool_or(
+            i.partial AND ($2::date IS NULL OR i.partial_since <= $2)
+            OR k.state='missing' AND k.part='prompt' AND ($2::date IS NULL OR k.observed_at::date <= $2)
+            OR k.conflict_since IS NOT NULL AND ($2::date IS NULL OR k.conflict_since <= $2)
+        ),false),
+        COALESCE(bool_or(i.paused OR (k.state IN ('paused','filtered','missing')
+              AND ($2::date IS NULL OR k.observed_at::date <= $2))),false)
+        FROM gm.intake_sessions i LEFT JOIN gm.intake_slots k USING(session_id)
+        WHERE i.project=$1", &[&project,&lens.known_by]).await?;
+    let awaiting_transcript = coverage.try_get::<_, bool>(0)?;
+    let excluded = coverage.try_get::<_, bool>(1)?;
     let rows = db
         .query(
-            "SELECT e.*,loc.location,
+            "SELECT e.*,loc.location,slot.identity_known_on,slot.time_known_on,
                 COALESCE((SELECT jsonb_agg(r.location ORDER BY r.observed_on, r.location)
                      FROM gm.locations r WHERE (r.project,r.source_id,r.revision)=(e.project,e.source_id,e.revision)
                      AND ($2::date IS NULL OR r.observed_on <= $2)
@@ -435,7 +510,10 @@ pub(crate) async fn snapshot(
             ORDER BY s.source_id,s.revision DESC
          ) e JOIN gm.locations loc ON (loc.project,loc.source_id)=(e.project,e.source_id)
             AND loc.revision IS NULL
-            ORDER BY e.said_on,(loc.location->>'sent_at')::timestamptz NULLS LAST,
+            LEFT JOIN gm.intake_slots slot ON slot.source_id=e.source_id
+              AND slot.session_id=loc.location->>'conversation_id'
+            ORDER BY e.said_on,CASE WHEN slot.time_known_on>$2 THEN NULL
+              ELSE (loc.location->>'sent_at')::timestamptz END NULLS LAST,
                      e.first_seen,e.source_id",
             &[&project, &lens.known_by, &lens.as_of],
         )
@@ -455,7 +533,7 @@ pub(crate) async fn snapshot(
             "failed" => failed += 1,
             "ready" => evidence.push(Evidence {
                 message: read_source(&row)?,
-                origin: row.try_get::<_, Json<Origin>>("location")?.0,
+                origin: visible_origin(&row, lens.known_by)?,
                 references: row.try_get::<_, Json<Vec<Origin>>>("refs")?.0,
                 claims: row.try_get::<_, Json<Vec<Claim>>>("claims")?.0,
             }),
@@ -464,7 +542,7 @@ pub(crate) async fn snapshot(
     }
     // A new utterance can change any key. Withhold conclusions until the
     // projection is complete. Readers can still see the processed evidence.
-    let answers = if pending + failed == 0 {
+    let answers = if pending + failed == 0 && !awaiting_transcript {
         resolve(&evidence, &lens)
     } else {
         Vec::new()
@@ -486,8 +564,29 @@ pub(crate) async fn snapshot(
         lens,
         pending,
         failed,
+        awaiting_transcript,
+        excluded,
         summary: crate::summary::summarize(&answers),
         answers,
         evidence,
     })
+}
+
+fn visible_origin(row: &Row, known_by: Option<NaiveDate>) -> Result<Origin> {
+    let Json(mut origin): Json<Origin> = row.try_get("location")?;
+    if let Some(day) = known_by {
+        if row
+            .try_get::<_, Option<NaiveDate>>("identity_known_on")?
+            .is_some_and(|d| d > day)
+        {
+            origin.message_id = format!("hook-{}", row.try_get::<_, &str>("source_id")?);
+        }
+        if row
+            .try_get::<_, Option<NaiveDate>>("time_known_on")?
+            .is_some_and(|d| d > day)
+        {
+            origin.sent_at = None;
+        }
+    }
+    Ok(origin)
 }

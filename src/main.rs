@@ -1,8 +1,10 @@
-use anyhow::{Result, ensure};
-use chrono::NaiveDate;
-use clap::{Parser, Subcommand};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, NaiveDate, Utc};
+use clap::{Parser, Subcommand, ValueEnum};
 use greg_memory::{
-    demo, mcp,
+    demo,
+    intake::{self, Action, Session},
+    mcp,
     model::{Capture, Lens},
     store::{self, Store},
     web,
@@ -30,6 +32,26 @@ enum Command {
     },
     /// Read one JSON envelope from stdin. Return as soon as it is durable.
     Capture,
+    /// Exercise fictional Codex events or recover a transcript supplied on stdin.
+    Intake {
+        #[arg(value_enum)]
+        action: IntakeCommand,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        no_project: bool,
+        /// Return an empty object on successful hook input. Inspect status separately.
+        #[arg(long)]
+        hook_output: bool,
+        /// Fictional receipt time (UTC) for hook, sync or resume.
+        #[arg(long)]
+        at: Option<DateTime<Utc>>,
+        /// For forget, remove the source's entire fictional turn from the lab.
+        #[arg(long)]
+        source_id: Option<String>,
+    },
     /// Work through the queue. With no flags, continue until stopped.
     Worker {
         #[arg(long, conflicts_with = "drain")]
@@ -91,6 +113,16 @@ enum Command {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum IntakeCommand {
+    Hook,
+    Sync,
+    Pause,
+    Resume,
+    Forget,
+    Status,
+}
+
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -101,6 +133,62 @@ async fn main() -> Result<()> {
             json!({"initialized":true})
         }
         Command::Serve { port } => return web::serve(db, port).await,
+        Command::Intake {
+            action,
+            project,
+            session,
+            no_project,
+            hook_output,
+            at,
+            source_id,
+        } => {
+            use IntakeCommand::*;
+            let stream = Session {
+                project: &project,
+                id: &session,
+                projectless: no_project,
+            };
+            ensure!(
+                source_id.is_some() == matches!(action, Forget),
+                "Use --source-id only with forget"
+            );
+            ensure!(
+                !hook_output || matches!(action, Hook),
+                "Use --hook-output only with hook"
+            );
+            ensure!(
+                at.is_some() == matches!(action, Hook | Sync | Resume),
+                "Supply --at for hook, sync and resume only"
+            );
+            let mut bytes = Vec::new();
+            if at.is_some() {
+                let limit = if matches!(action, Hook) {
+                    intake::MAX_EVENT
+                } else {
+                    intake::MAX_SNAPSHOT
+                };
+                std::io::stdin()
+                    .take((limit + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= limit, "Fictional input too large");
+            }
+            let command = match action {
+                Hook => Action::Hook(&bytes, at.context("Missing --at")?),
+                Sync => Action::Sync(&bytes, at.context("Missing --at")?),
+                Resume => Action::Resume(&bytes, at.context("Missing --at")?),
+                Pause => Action::Pause,
+                Forget => {
+                    Action::Forget(source_id.as_deref().context("Provide a source to forget")?)
+                }
+                Status => Action::Status,
+            };
+            let receipt = stream.apply(&db, command).await?;
+            if hook_output {
+                json!({})
+            } else {
+                json!(receipt)
+            }
+        }
         Command::Capture => {
             let mut bytes = Vec::new();
             std::io::stdin().take(65537).read_to_end(&mut bytes)?;

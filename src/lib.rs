@@ -2,6 +2,7 @@ pub mod codex_sample;
 pub mod demo;
 pub mod extract;
 pub mod handoff;
+pub mod intake;
 pub mod mcp;
 pub mod model;
 mod provenance;

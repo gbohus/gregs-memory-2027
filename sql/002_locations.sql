@@ -23,7 +23,7 @@ SELECT o.project,o.source_id,jsonb_build_object(
     'app','Memory lab','workspace_id','local','workspace','Fictional workspace',
     'project_id',o.project,'project',o.project,'conversation_id',o.project,
     'conversation','Scenario dialogue','message_id',o.source_id)
-FROM gm.origins o WHERE NOT EXISTS (
+FROM gm.origins o WHERE o.revoked_at IS NULL AND NOT EXISTS (
     SELECT 1 FROM gm.locations l WHERE l.project=o.project AND l.source_id=o.source_id
         AND l.revision IS NULL
 );

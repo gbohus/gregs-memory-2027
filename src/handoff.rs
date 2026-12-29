@@ -1,7 +1,9 @@
 //! Re-evaluate a fictional task against today's permitted evidence. A step
 //! receipt records a fact inside the lab, never permission for an external action.
 use crate::{
-    model::{Answer, Lens, Snapshot, SourceRef, Status},
+    extract::extract,
+    model::{Answer, Evidence, Kind, Lens, Message, Role, Snapshot, SourceRef, Status},
+    resolve::resolve,
     store::{LabError, Store, snapshot, valid_id},
 };
 use anyhow::Result;
@@ -70,14 +72,130 @@ async fn full_coverage(tx: &Transaction<'_>, project: &str) -> Result<bool> {
         &[&project]).await?.try_get(0)?)
 }
 
-fn check(key: &str, basis: &Basis, s: &Snapshot, full: bool) -> Review {
-    if s.failed > 0 {
+const CHOICES: [&str; 3] = ["language", "database", "engine"];
+
+// The extractor can skip unknown sentences or retain an arbitrary reason.
+// Neither proves that the whole message describes a single choice.
+fn sole_choice(e: &Evidence) -> Option<&str> {
+    let [claim] = e.claims.as_slice() else {
+        return None;
+    };
+    let body = e.message.text.trim();
+    (e.message.role == Role::Lead
+        && !body
+            .strip_suffix('.')
+            .unwrap_or(body)
+            .contains(['.', '!', '?'])
+        && CHOICES.contains(&claim.key.as_str())
+        && matches!(claim.kind, Kind::Decision | Kind::Change)
+        && claim.reason.is_none()
+        && claim.effective_on.is_none())
+    .then_some(claim.key.as_str())
+}
+
+// A ready task can continue through a simple unrelated technology choice.
+// Project-wide recall stays withheld. A pending edit could remove an earlier
+// dependency even if the new words concern something else, so never guess.
+async fn independent_answers(
+    tx: &Transaction<'_>,
+    s: &Snapshot,
+    dependencies: &BTreeMap<String, Basis>,
+) -> Result<Vec<Answer>> {
+    if s.excluded || !dependencies.keys().all(|k| CHOICES.contains(&k.as_str())) {
+        return Ok(vec![]);
+    }
+    // Keep this foreground proof bounded. There are at most two other
+    // independent keys. Leave multiple updates to one key for the worker.
+    if s.pending + dependencies.len() > CHOICES.len() {
+        return Ok(vec![]);
+    }
+    // A stored decision may itself be coupled to another choice ("because
+    // of our database"). Check its original wording before separating them.
+    let mut ready = resolve(&s.evidence, &s.lens);
+    if ready.iter().any(|a| a.status == Status::Conflict) {
+        return Ok(vec![]);
+    }
+    ready.retain(|a| dependencies.contains_key(&a.key));
+    if ready.len() != dependencies.len()
+        || ready.iter().any(|a| {
+            !matches!(&dependencies[&a.key], Basis::Confirmed(before)
+            if a.status == Status::Confirmed && &support(a) == before)
+        })
+    {
+        return Ok(vec![]);
+    }
+    let supporting: BTreeSet<_> = ready
+        .iter()
+        .flat_map(|a| a.citations.iter().map(|c| c.source_id.as_str()))
+        .collect();
+    if s.evidence
+        .iter()
+        .any(|e| supporting.contains(e.message.source_id.as_str()) && sole_choice(e).is_none())
+    {
+        return Ok(vec![]);
+    }
+    let rows = tx.query(
+        "SELECT s.source_id, s.body, s.said_on, s.learned_on, o.speaker, l.location
+         FROM gm.sources s JOIN gm.origins o USING(project,source_id)
+         JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
+         WHERE s.project=$1 AND s.state='pending' AND o.revoked_at IS NULL AND o.role='lead'
+           AND s.revision=1 AND NOT EXISTS (SELECT FROM gm.sources r
+              WHERE (r.project,r.source_id)=(s.project,s.source_id) AND r.revision<>1)
+         LIMIT 3", &[&s.project]).await?;
+    // Every candidate is a visible first and only revision, so an exact
+    // count also rules out pending edits, other speakers and rebuilds.
+    if rows.len() != s.pending {
+        return Ok(vec![]);
+    }
+    let mut seen = BTreeSet::new();
+    let mut trial = s.evidence.clone();
+    for row in rows {
+        let message = Message {
+            // An empty display name makes the existing extractor reject
+            // explicitly named project scopes, including fixture aliases.
+            project: String::new(),
+            source_id: row.try_get(0)?,
+            revision: 1,
+            text: row.try_get(1)?,
+            said_on: row.try_get(2)?,
+            learned_on: row.try_get(3)?,
+            role: Role::Lead,
+            speaker: row.try_get(4)?,
+        };
+        let candidate = Evidence {
+            claims: extract(&message),
+            message,
+            origin: row.try_get::<_, Json<_>>(5)?.0,
+            references: vec![],
+        };
+        let Some(topic) = sole_choice(&candidate) else {
+            return Ok(vec![]);
+        };
+        if dependencies.contains_key(topic) || !seen.insert(topic.to_owned()) {
+            return Ok(vec![]);
+        }
+        trial.push(candidate);
+    }
+    let mut projected = resolve(&trial, &s.lens);
+    if projected.iter().any(|a| a.status == Status::Conflict) {
+        return Ok(vec![]);
+    }
+    projected.retain(|a| dependencies.contains_key(&a.key));
+    if ready != projected {
+        return Ok(vec![]);
+    }
+    // Return only previously processed evidence. The normal dependency
+    // check compares its exact source revisions with those used at planning.
+    Ok(ready)
+}
+
+fn check(answer: Option<&Answer>, basis: &Basis, s: &Snapshot, full: bool) -> Review {
+    if s.failed > 0 || s.awaiting_transcript {
         return Review::Incomplete;
     }
-    if s.pending > 0 {
+    if s.pending > 0 && answer.is_none() {
         return Review::Processing;
     }
-    let answer = s.answers.iter().find(|a| a.key == key);
     match basis {
         Basis::Confirmed(before) => match answer {
             Some(a) if a.status == Status::Conflict => Review::Disputed,
@@ -138,7 +256,7 @@ impl Store {
             .start()
             .await?;
         let snap = snapshot(&tx, project, Lens::default()).await?;
-        if snap.pending + snap.failed > 0 || snap.evidence.is_empty() {
+        if snap.pending + snap.failed > 0 || snap.awaiting_transcript || snap.evidence.is_empty() {
             return Err(
                 LabError::Conflict("Cannot plan without current, processed evidence.").into(),
             );
@@ -148,6 +266,7 @@ impl Store {
             let basis = match snap.answers.iter().find(|a| a.key == *key) {
                 Some(a) if a.status == Status::Confirmed => Basis::Confirmed(support(a)),
                 None if key == "blocker"
+                    && !snap.excluded
                     && snap.evidence.iter().all(|e| !e.claims.is_empty())
                     && full_coverage(&tx, project).await? =>
                 {
@@ -213,7 +332,13 @@ impl Store {
         valid_id(task)?;
         valid_id(step)?;
         let mut db = self.client().await?;
-        let tx = db.transaction().await?;
+        // The visibility check, pending rows and decision must share one
+        // snapshot even if a worker finishes between the queries.
+        let tx = db
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .start()
+            .await?;
         tx.query_opt(
             "SELECT task_id FROM gm.tasks WHERE project=$1 AND task_id=$2 FOR UPDATE",
             &[&project, &task],
@@ -237,7 +362,23 @@ impl Store {
                       VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
                 &[&project, &task, &step],
             )
-            .await?;
+            .await;
+        let saved = match saved {
+            Err(e)
+                if e.code()
+                    == Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) =>
+            {
+                // A concurrent identical receipt committed after our snapshot.
+                // Verify the exact receipt before treating this as a retry.
+                tx.rollback().await?;
+                if db.query_opt("SELECT FROM gm.completed_steps WHERE project=$1 AND task_id=$2 AND step=$3",
+                    &[&project,&task,&step]).await?.is_some() {
+                    return Ok(false);
+                }
+                return Err(e.into());
+            }
+            result => result?,
+        };
         tx.commit().await?;
         Ok(saved == 1)
     }
@@ -263,22 +404,33 @@ async fn read_task(
     let completed_set: Vec<String> = row.try_get(3)?;
     let (completed, remaining): (Vec<_>, Vec<_>) =
         steps.into_iter().partition(|s| completed_set.contains(s));
-    let full = !dependencies.contains_key("blocker") || full_coverage(tx, project).await?;
+    let full = !dependencies.contains_key("blocker")
+        || (!s.excluded && full_coverage(tx, project).await?);
+    let current = if s.awaiting_transcript || s.failed > 0 {
+        vec![]
+    } else if s.pending > 0 {
+        independent_answers(tx, s, &dependencies).await?
+    } else {
+        s.answers
+            .iter()
+            .filter(|a| dependencies.contains_key(&a.key))
+            .cloned()
+            .collect()
+    };
     let review: BTreeMap<_, _> = dependencies
         .iter()
-        .map(|(k, v)| (k.clone(), check(k, v, s, full)))
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                check(current.iter().find(|a| a.key == *k), v, s, full),
+            )
+        })
         .collect();
     let next_step = if review.values().all(|v| *v == Review::Unchanged) {
         remaining.first().cloned()
     } else {
         None
     };
-    let current = s
-        .answers
-        .iter()
-        .filter(|a| dependencies.contains_key(&a.key))
-        .cloned()
-        .collect();
     Ok(Handoff {
         project: project.into(),
         task_id: task.into(),

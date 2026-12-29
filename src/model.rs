@@ -43,6 +43,8 @@ pub struct Origin {
     pub project: Option<String>,
     pub conversation_id: String,
     pub conversation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub message_id: String,
     /// Original message time when the source supplies it. A day alone does
     /// not establish the order of conflicting events.
@@ -60,6 +62,7 @@ impl Origin {
             project: Some(project.into()),
             conversation_id: project.into(),
             conversation: "Scenario dialogue".into(),
+            turn_id: None,
             message_id: source_id.into(),
             sent_at: None,
         }
@@ -151,6 +154,12 @@ pub struct Snapshot {
     pub lens: Lens,
     pub pending: usize,
     pub failed: usize,
+    /// An incomplete transcript, an unreceived prompt or mismatched deliveries.
+    #[serde(default)]
+    pub awaiting_transcript: bool,
+    /// Some dialogue was intentionally excluded. Absence cannot prove a negative.
+    #[serde(default)]
+    pub excluded: bool,
     pub summary: Vec<SummaryLine>,
     pub answers: Vec<Answer>,
     pub evidence: Vec<Evidence>,

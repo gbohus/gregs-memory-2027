@@ -66,6 +66,7 @@ pub async fn create(db: &Store, scenario: &str) -> Result<String> {
             project: None,
             conversation_id: "room-032".into(),
             conversation: "#atlas-migration".into(),
+            turn_id: None,
             message_id: "quote-104".into(),
             sent_at: None,
         };

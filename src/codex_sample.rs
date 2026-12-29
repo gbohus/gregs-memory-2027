@@ -87,6 +87,7 @@ impl Reader {
                     project: Some("Atlas".into()),
                     conversation_id: SESSION.into(),
                     conversation: "Database review".into(),
+                    turn_id: None,
                     message_id: id,
                     sent_at: Some(time),
                 }),

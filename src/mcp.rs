@@ -24,7 +24,9 @@ const INSTRUCTIONS: &str = concat!(
     "Mention inferred patterns only when the user is already making a relevant choice. ",
     "Set decision to language only during a language choice. Never send a separate nudge. ",
     "Never invent a reason or infer completion from a promise. If pending or failed is nonzero, ",
-    "report incomplete coverage. Missing evidence proves nothing. Recheck earlier answers ",
+    "report incomplete coverage. When awaiting_transcript is true, missing or conflicting ",
+    "deliveries prevent confirmation. When excluded is true, do not assume a complete history. ",
+    "Missing evidence proves nothing. Recheck earlier answers ",
     "before relying on them. Each call reads one project and returns up to 128 KiB of JSON."
 );
 
@@ -337,6 +339,8 @@ mod tests {
             lens,
             pending: 2,
             failed: 1,
+            awaiting_transcript: false,
+            excluded: false,
             summary: vec![],
             answers: vec![],
             evidence: vec![],
