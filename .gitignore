@@ -1,0 +1,26 @@
+# Local discussion backup and private source material
+/Memory discussions.md
+/private/
+/transcripts/
+/imports/
+/exports/
+/data/
+*.jsonl
+!tests/fixtures/**/*.jsonl
+
+# Local credentials and developer settings
+.env
+.env.*
+!.env.example
+.pgpass
+*.pem
+*.key
+.DS_Store
+
+# Local database state, dumps and logs
+/pgdata/
+/backups/
+*.dump
+*.backup
+*.sql.gz
+*.log
