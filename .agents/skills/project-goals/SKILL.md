@@ -7,7 +7,7 @@ description: "Use for Greg’s Memory 2027 when setting priorities, choosing the
 
 Translate a request into an outcome Greg can observe. State who is doing what, under which conditions, and what would count as failure. For planning, recommend the smallest milestone that resolves a consequential uncertainty. Explain what it enables and which choices can wait.
 
-The overall goal is to continue work across agents without repeating history, with evidence for what changed and why. Greg chose PostgreSQL. The first proposed milestone is a handoff using fictional dialogue. A fresh agent should recognize an actual decision, leave a separate option open and show the source without a reminder. The proposed milestone is not a completed test.
+The overall goal is to continue work across agents without repeating history, with evidence for what changed and why. Greg chose Rust and PostgreSQL, local first and hosted later. The first milestone is a handoff using fictional dialogue. A fresh agent should recognize an actual decision, leave a separate option open and show the source without a reminder. Score assisted lookups separately from unprompted discovery. A successful local receipt cannot establish that an external action ran or that a second client found memory automatically.
 
 ## Pick measures that distinguish failures
 

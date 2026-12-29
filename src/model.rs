@@ -1,0 +1,170 @@
+//! The local lab accepts fictional utterances from its operator. A reader cannot assign roles.
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Lead,
+    Participant,
+    Agent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    pub project: String,
+    pub source_id: String,
+    pub revision: i32,
+    pub speaker: String,
+    pub role: Role,
+    pub text: String,
+    pub said_on: NaiveDate,
+    pub learned_on: NaiveDate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capture {
+    pub request_id: String,
+    pub message: Message,
+    #[serde(default)]
+    pub origin: Option<Origin>,
+}
+
+/// Native address and labels at capture. A personal conversation may have no project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub app: String,
+    pub workspace_id: String,
+    pub workspace: String,
+    pub project_id: Option<String>,
+    pub project: Option<String>,
+    pub conversation_id: String,
+    pub conversation: String,
+    pub message_id: String,
+    /// Original message time when the source supplies it. A day alone does
+    /// not establish the order of conflicting events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Origin {
+    pub fn local(project: &str, source_id: &str) -> Self {
+        Self {
+            app: "Memory lab".into(),
+            workspace_id: "local".into(),
+            workspace: "Fictional workspace".into(),
+            project_id: Some(project.into()),
+            project: Some(project.into()),
+            conversation_id: project.into(),
+            conversation: "Scenario dialogue".into(),
+            message_id: source_id.into(),
+            sent_at: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Decision,
+    Question,
+    Proposal,
+    Open,
+    Commitment,
+    Report,
+    Correction,
+    Change,
+    Resolution,
+    Completion,
+    Preference,
+    Inference,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub key: String,
+    pub value: String,
+    pub kind: Kind,
+    /// Date the claim applies to, as stated. Omit if the message date is the best available date.
+    #[serde(default)]
+    pub effective_on: Option<NaiveDate>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    #[serde(flatten)]
+    pub message: Message,
+    pub claims: Vec<Claim>,
+    pub origin: Origin,
+    pub references: Vec<Origin>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Confirmed,
+    Open,
+    Conflict,
+    Suggested,
+    Reported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Citation {
+    pub source_id: String,
+    pub revision: i32,
+    pub speaker: String,
+    pub said_on: NaiveDate,
+    pub learned_on: NaiveDate,
+    pub kind: Kind,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub key: String,
+    pub status: Status,
+    pub value: Option<String>,
+    pub effective_on: Option<NaiveDate>,
+    pub reason: Option<String>,
+    pub citations: Vec<Citation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lens {
+    #[serde(default)]
+    pub as_of: Option<NaiveDate>,
+    #[serde(default)]
+    pub known_by: Option<NaiveDate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub project: String,
+    pub lens: Lens,
+    pub pending: usize,
+    pub failed: usize,
+    pub summary: Vec<SummaryLine>,
+    pub answers: Vec<Answer>,
+    pub evidence: Vec<Evidence>,
+}
+
+/// A compact, derived view. It is never fed back as new evidence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryLine {
+    pub text: String,
+    pub sources: Vec<SourceRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SourceRef {
+    pub source_id: String,
+    pub revision: i32,
+}

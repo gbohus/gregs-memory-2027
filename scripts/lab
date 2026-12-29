@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Operate this checkout's socket-only PostgreSQL lab. No installation or import."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import secrets
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL = ROOT / ".local"
+DATA = LOCAL / "cluster"
+RUN = LOCAL / "run"
+MARKER = DATA / ".gm27-owner"
+PORT = "57327"
+ROLE = "gm_local"
+LAB = "gm27_lab"
+GM = ROOT / "target/debug/gm"
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def environment(database=LAB):
+    # A developer's connection defaults and credentials have no role in this lab.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "GM_"))}
+    env.update(
+        PGHOST=str(RUN), PGPORT=PORT, PGUSER=ROLE, PGDATABASE=database,
+        PGPASSFILE=os.devnull, PGCONNECT_TIMEOUT="4", PGTZ="UTC",
+        GM_SOCKET=str(RUN), GM_PORT=PORT, GM_DATABASE=database,
+        CARGO_HOME=str(Path(env.get("CARGO_HOME") or LOCAL / "cargo").resolve()),
+        CARGO_TARGET_DIR=str(ROOT / "target"),
+    )
+    return env
+
+
+def pg(command, *args, database=LAB, **options):
+    folder = LOCAL / "pg/bin"
+    if not (folder / "pg_ctl").is_file():
+        control = shutil.which("pg_ctl")
+        require(control, "Install PostgreSQL tools in .local/pg/bin or add them to PATH.")
+        folder = Path(control).absolute().parent
+    options.setdefault("stdout", subprocess.PIPE)
+    options.setdefault("check", True)
+    return subprocess.run(
+        [folder / command, *args], cwd=ROOT, env=dict(environment(database), LC_ALL="C"),
+        stderr=subprocess.PIPE, **options,
+    )
+
+
+def query(sql, database="postgres", **options):
+    return pg("psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-d", database,
+              "-c", sql, database=database, **options).stdout
+
+
+def private_directory(path, create=False):
+    if create:
+        path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700,
+            f"Expected a private directory owned by this user (0700) at {path}.")
+
+
+def identity():
+    control = pg("pg_controldata", "-D", DATA).stdout.decode()
+    for line in control.splitlines():
+        key, _, value = line.partition(":")
+        if key == "Database system identifier" and value.strip().isdigit():
+            return f"gm27-v1 {os.getuid()} {DATA}\n{value.strip()}\n"
+    raise RuntimeError("Cannot verify the PostgreSQL cluster identifier.")
+
+
+def initialize():
+    # Never adopt an existing cluster, even an empty directory or broken link.
+    DATA.mkdir(mode=0o700)
+    created = DATA.lstat()
+    try:
+        pg("initdb", "-D", DATA, "--username=" + ROLE, "--locale=C", "--encoding=UTF8",
+           "--auth-local=trust", "--auth-host=reject", "--no-instructions")
+    except (subprocess.CalledProcessError, OSError) as error:
+        # initdb can empty the directory on failure. Allow a retry only if
+        # this is still our empty directory. Leave partial data untouched.
+        try:
+            if os.path.samestat(created, DATA.lstat()):
+                DATA.rmdir()
+        except OSError:
+            pass
+        if b"could not create shared memory segment: Operation not permitted" in (
+                getattr(error, "stderr", None) or b""):
+            raise RuntimeError("PostgreSQL needs permission to create shared memory. "
+                               "Run lab start in a shell that permits local PostgreSQL.") from error
+        raise
+    with MARKER.open("x") as marker:
+        marker.write(identity())
+
+
+def verify_cluster():
+    private_directory(LOCAL)
+    private_directory(DATA)
+    private_directory(RUN)
+    require(MARKER.is_file() and not MARKER.is_symlink() and MARKER.read_text() == identity(),
+            "Refusing to manage an unrecognized PostgreSQL cluster.")
+
+
+def verify_server():
+    verify_cluster()
+    # A stale PID alone is insufficient to authorize a stop or a database change.
+    pid = (DATA / "postmaster.pid").read_text().splitlines()
+    socket_pid = (RUN / f".s.PGSQL.{PORT}.lock").read_text().splitlines()
+    require(len(pid) >= 5 and pid[:5] == socket_pid[:5] and pid[1] == str(DATA)
+            and pid[3:5] == [PORT, str(RUN)], "The socket and cluster identities differ.")
+    check = query("""
+        SELECT json_build_array(current_setting('data_directory'), current_user,
+            (pg_control_system()).system_identifier::text, current_setting('port'),
+            current_setting('listen_addresses'), inet_server_addr() IS NULL,
+            current_setting('fsync'), current_setting('synchronous_commit'),
+            current_setting('full_page_writes'))
+    """)
+    require(json.loads(check) == [str(DATA), ROLE, MARKER.read_text().splitlines()[-1],
+                                  PORT, "", True, "on", "on", "on"],
+            "The connected server differs from this checkout's durable local lab.")
+
+
+def manage(action):
+    if action != "start" and not DATA.exists():
+        print("Lab is not initialized. Run ./scripts/lab start.")
+        return
+    private_directory(LOCAL, create=action == "start")
+    # pg_ctl wraps its executable, data path and log path in double quotes in sh.
+    # libpq also splits PGHOST on commas. A space in the checkout is fine.
+    require(not any(ch in str(ROOT) for ch in '`"$,\\\n\r'),
+            "The checkout path contains characters unsupported by pg_ctl or libpq.")
+    with (LOCAL / "lab.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        private_directory(RUN, create=action == "start")
+        if action == "start" and not DATA.exists():
+            initialize()
+        verify_cluster()
+        state = pg("pg_ctl", "-D", DATA, "status", check=False).returncode
+        require(state in (0, 3), "Cannot determine PostgreSQL status.")
+        # In a restricted shell pg_ctl may be unable to signal a process that
+        # is actually running. Check its private socket and identity below.
+        if state == 3 and not (RUN / f".s.PGSQL.{PORT}.lock").exists():
+            if action != "start":
+                print("Lab is stopped.")
+                return
+            require(not any(RUN.iterdir()), "Refusing to reuse an occupied socket directory.")
+            settings = ["-k", str(RUN), "-p", PORT, "-h", "", "-c", "fsync=on",
+                        "-c", "synchronous_commit=on", "-c", "full_page_writes=on",
+                        "-c", "timezone=UTC", "-c", "log_min_error_statement=panic"]
+            pg("pg_ctl", "-D", DATA, "-s", "-w", "-l", DATA / "server.log",
+               "-o", shlex.join(settings), "start")
+        verify_server()
+        if action == "stop":
+            pg("pg_ctl", "-D", DATA, "-s", "-w", "-m", "fast", "stop")
+            print("Lab stopped. Data retained.")
+            return
+        if action == "start" and not query(f"SELECT 1 FROM pg_database WHERE datname='{LAB}'"):
+            pg("createdb", "-w", "-T", "template0", LAB)
+        print(f"Lab running on private socket {RUN} port {PORT}. TCP disabled.")
+
+
+@contextmanager
+def scratch_database():
+    database = "gm27_test_" + secrets.token_hex(10)
+    pg("createdb", "-w", "-T", "template0", database)
+    lookup = f"SELECT oid FROM pg_database WHERE datname='{database}'"
+    original = query(lookup)
+    require(original.strip().isdigit(), "Cannot identify the new scratch database.")
+    try:
+        yield database
+    finally:
+        verify_server()
+        require(query(lookup) == original, "Scratch database changed. Refusing to drop it.")
+        pg("dropdb", "-w", database)
+
+
+def dump(stream):
+    pg("pg_dump", "-w", "-Fc", "-d", LAB, stdout=stream)
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def backup(destination):
+    # Publish only a complete, owner-readable archive. link() never overwrites.
+    with tempfile.NamedTemporaryFile(dir=destination.parent) as archive:
+        dump(archive)
+        os.link(archive.name, destination)
+    print("Created private PostgreSQL backup.")
+
+
+def fingerprint(database):
+    # Compare multisets, preserving duplicates and ignoring heap order. Sequence
+    # state matters too, so the next write after a restore gets the correct ID.
+    relations = query("""
+        SELECT json_build_array(quote_ident(relname), relkind)
+        FROM pg_class WHERE relnamespace = 'gm'::regnamespace
+            AND relkind IN ('r', 'p', 'm', 'S') ORDER BY relname
+    """, database)
+    require(relations, "The gm schema is empty. Run ./scripts/lab gm init.")
+    result = {}
+    for relation in relations.splitlines():
+        name, kind = json.loads(relation)
+        fields = "last_value, is_called" if kind == "S" else 'to_jsonb(t)::text COLLATE "C"'
+        sql = f"SELECT {fields} FROM ONLY gm.{name} AS t ORDER BY 1"
+        digest = hashlib.sha256()
+        with tempfile.TemporaryFile(dir=LOCAL) as rows:
+            query(sql, database, stdout=rows)
+            rows.seek(0)
+            for chunk in iter(lambda: rows.read(1024 * 1024), b""):
+                digest.update(chunk)
+        result[name, kind] = digest.digest()
+    return result
+
+
+def restore_check():
+    with tempfile.TemporaryFile(dir=LOCAL) as archive, scratch_database() as database:
+        dump(archive)
+        archive.seek(0)
+        pg("pg_restore", "-w", "--exit-on-error", "-d", database, stdin=archive)
+        expected = fingerprint(LAB)
+        require(expected == fingerprint(database),
+                "Restore mismatch. Pause writers and repeat the check.")
+    print(f"Restore verified across {len(expected)} gm relations. Scratch database removed.")
+
+
+def run(*args, database=LAB):
+    subprocess.run(args, cwd=ROOT, env=environment(database), check=True)
+
+
+def launch(*args):
+    # Keep the caller's PID, signal handling and stdio attached directly to gm.
+    env = environment()
+    os.chdir(ROOT)
+    os.execve(GM, [str(GM), *args], env)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("start", help="Initialize or resume the private PostgreSQL database")
+    commands.add_parser("stop", help="Stop this lab and keep its data")
+    commands.add_parser("status", help="Check the lab's identity and durability settings")
+    serve = commands.add_parser("serve", help="Initialize the schema and run the worker and web UI")
+    serve.add_argument("--port", type=int, default=7717)
+    commands.add_parser("gm", help="Build and run gm with the remaining arguments", add_help=False)
+    commands.add_parser("test", help="Run all tests against a fresh disposable database")
+    save = commands.add_parser("backup", help="Write a new private archive without overwriting")
+    save.add_argument("destination", metavar="NEW_FILE", type=Path)
+    commands.add_parser("restore-check", help="Restore a fresh dump and compare data privately")
+    passthrough = sys.argv[1:2] == ["gm"]
+    args = parser.parse_args(sys.argv[1:2] if passthrough else None)
+    if args.action in ("start", "stop", "status"):
+        return manage(args.action)
+    require((DATA / "postmaster.pid").is_file(), "Start the lab with ./scripts/lab start.")
+    verify_server()
+    if args.action == "backup":
+        return backup(args.destination)
+    if args.action == "restore-check":
+        return restore_check()
+    run("cargo", "build", "--locked")
+    if args.action == "test":
+        with scratch_database() as database:
+            run(GM, "init", database=database)
+            run("cargo", "test", "--locked", "--", "--include-ignored", "--test-threads=1",
+                database=database)
+    elif args.action == "serve":
+        run(GM, "init")
+        launch("serve", "--port", str(args.port))
+    else:
+        launch(*sys.argv[2:])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        # Never echo arguments, rows or PostgreSQL's error detail to the terminal.
+        print(f"lab: {Path(error.cmd[0]).name} failed (exit {error.returncode}).", file=sys.stderr)
+        sys.exit(1)
+    except (RuntimeError, OSError, ValueError) as error:
+        print(f"lab: {error}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

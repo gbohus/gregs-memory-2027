@@ -1,0 +1,150 @@
+use anyhow::{Result, ensure};
+use chrono::NaiveDate;
+use clap::{Parser, Subcommand};
+use greg_memory::{
+    demo, mcp,
+    model::{Capture, Lens},
+    store::{self, Store},
+    web,
+};
+use serde_json::json;
+use std::io::Read;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Fictional local memory lab. Run through ./scripts/lab gm."
+)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Initialize this local lab's schema.
+    Init,
+    /// Start the loopback workspace and background worker.
+    Serve {
+        #[arg(long, default_value_t = 7717)]
+        port: u16,
+    },
+    /// Read one JSON envelope from stdin. Return as soon as it is durable.
+    Capture,
+    /// Work through the queue. With no flags, continue until stopped.
+    Worker {
+        #[arg(long, conflicts_with = "drain")]
+        once: bool,
+        #[arg(long)]
+        drain: bool,
+    },
+    /// Queue a fictional conversation in a new project.
+    Demo { scenario: String },
+    /// List available fictional projects.
+    Projects,
+    /// Read visible evidence and supported conclusions in one project.
+    Recall {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        as_of: Option<NaiveDate>,
+        #[arg(long)]
+        known_by: Option<NaiveDate>,
+    },
+    /// Permanently hide every revision of a fictional source from recall.
+    Revoke {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        source_id: String,
+    },
+    /// Serve a project-bound read-only MCP tool over stdio.
+    Mcp {
+        #[arg(long)]
+        project: String,
+    },
+    /// Save a fictional task dependent on one or more recall keys.
+    Plan {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long, value_delimiter = ',', required = true)]
+        depends: Vec<String>,
+        #[arg(long, value_delimiter = ',', required = true)]
+        steps: Vec<String>,
+    },
+    /// Inspect completed steps and recheck the evidence before continuing.
+    Resume {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        task: String,
+    },
+    /// Record one lab step. Does not perform any external action.
+    Complete {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        step: String,
+    },
+}
+
+#[tokio::main(worker_threads = 4)]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let db = Store::connect().await?;
+    let response = match args.command {
+        Command::Init => {
+            db.init().await?;
+            json!({"initialized":true})
+        }
+        Command::Serve { port } => return web::serve(db, port).await,
+        Command::Capture => {
+            let mut bytes = Vec::new();
+            std::io::stdin().take(65537).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= 65536, "Limit input to 64 KiB");
+            let input: Capture = serde_json::from_slice(&bytes)?;
+            json!(db.capture(input).await?)
+        }
+        Command::Worker { once, drain } => {
+            if once {
+                json!({"processed":usize::from(db.process_one().await?)})
+            } else if drain {
+                json!({"processed":db.drain().await?})
+            } else {
+                tokio::select! { _=db.worker()=>(),_=tokio::signal::ctrl_c()=>() }
+                return Ok(());
+            }
+        }
+        Command::Projects => json!({"projects":db.projects().await?}),
+        Command::Plan {
+            project,
+            task,
+            depends,
+            steps,
+        } => json!(db.plan(&project, &task, &depends, &steps).await?),
+        Command::Resume { project, task } => json!(db.resume(&project, &task).await?),
+        Command::Complete {
+            project,
+            task,
+            step,
+        } => json!({"recorded":db.complete(&project,&task,&step).await?}),
+        Command::Demo { scenario } => json!({"project":demo::create(&db,&scenario).await?}),
+        Command::Recall {
+            project,
+            as_of,
+            known_by,
+        } => json!(db.recall(&project, Lens { as_of, known_by }).await?),
+        Command::Revoke { project, source_id } => {
+            json!({"revoked":db.revoke(&project,&source_id).await?})
+        }
+        Command::Mcp { project } => {
+            store::valid_id(&project)?;
+            return mcp::serve(db, project).await;
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&response)?);
+    Ok(())
+}

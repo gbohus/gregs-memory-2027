@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Greg’s Memory 2027 · Fictional lab</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-edit" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l4-1 12-12a2.83 2.83 0 0 0-4-4L4 15z"/></symbol>
+    <symbol id="icon-restrict" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></symbol>
+    <symbol id="icon-refer" viewBox="0 0 24 24"><path d="M20 5v6a4 4 0 0 1-4 4H4m5-5-5 5 5 5"/></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="icon-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.4 9a2.6 2.6 0 1 1 4.1 2.3c-.8.5-1.5 1-1.5 2.2M12 16.5v.1"/></symbol>
+  </svg>
+  <header class="masthead">
+    <div class="wrap bar">
+      <div class="brand">
+        <svg class="mark" aria-hidden="true" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.3">
+          <path d="M3 30V5l15 9L33 5v25l-15-9-15 9Z"/>
+          <path d="M8 27V13l10 6 10-6v14M18 14v7"/>
+        </svg>
+        <span>Greg’s Memory</span><span class="year">2027</span>
+      </div>
+      <span class="tag">Fictional lab</span>
+      <button id="new-scenario" class="primary" disabled>
+        <svg aria-hidden="true"><use href="#icon-plus"/></svg>New scenario
+      </button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="toolbar" aria-label="Project and dates">
+      <div class="selection">
+        <label class="eyebrow" for="project">Lab project</label>
+        <div class="picker">
+          <h1 id="project-title">Loading…</h1>
+          <svg aria-hidden="true"><use href="#icon-down"/></svg>
+          <select id="project" disabled></select>
+        </div>
+        <span id="project-id"></span>
+      </div>
+      <div class="dates">
+        <label>Effective on<input type="date" id="as-of" min="0001-01-01" max="9999-12-31"></label>
+        <label>Known by<input type="date" id="known-by" min="0001-01-01" max="9999-12-31"></label>
+        <button id="latest" class="outline" disabled>Latest</button>
+        <button id="explain-dates" class="icon" aria-label="How the two dates work" title="How the two dates work">
+          <svg aria-hidden="true"><use href="#icon-help"/></svg>
+        </button>
+      </div>
+    </section>
+    <div id="error" class="notice" role="alert" hidden>
+      <span></span><button id="retry" class="outline">Try again</button>
+    </div>
+    <p class="sr" role="status" id="announcement"></p>
+    <nav aria-label="Workspace sections">
+      <a href="#conversation">Conversation</a>
+      <a href="#recall">Agent recall</a>
+    </nav>
+    <div class="workspace" id="workspace">
+      <section id="conversation" aria-labelledby="conversation-label">
+        <div class="section-bar">
+          <h2 id="conversation-label">Conversation</h2>
+          <button id="add-message" class="outline" disabled>
+            <svg aria-hidden="true"><use href="#icon-plus"/></svg>Add message
+          </button>
+        </div>
+        <ol id="messages"></ol>
+      </section>
+      <section id="recall" aria-labelledby="recall-label">
+        <div class="section-bar">
+          <h2 id="recall-label">Agent recall</h2>
+          <span id="status" role="status">Connecting</span>
+          <button id="refresh" class="icon" aria-label="Refresh memory" title="Refresh memory" disabled>
+            <svg aria-hidden="true"><use href="#icon-refresh"/></svg>
+          </button>
+        </div>
+        <div id="answers"></div>
+      </section>
+    </div>
+    <noscript>This local lab needs JavaScript to load the conversation.</noscript>
+  </main>
+
+  <dialog id="scenario" aria-labelledby="scenario-title">
+    <form id="scenario-form">
+      <h2 id="scenario-title">New scenario</h2>
+      <p>Each scenario uses fictional messages and source details. Starting a fresh copy keeps your existing projects available.</p>
+      <div id="choices"></div>
+      <p class="failure" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="outline" data-close>Cancel</button>
+        <button class="primary">Run scenario</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="message-form">
+      <h2 id="editor-title">Add message</h2>
+      <p id="editor-hint"></p>
+      <div class="fields">
+        <label>Speaker<input id="speaker" autocomplete="off" required maxlength="80"></label>
+        <label>Role<select id="role">
+          <option value="lead">Lead</option>
+          <option value="participant">Participant</option>
+          <option value="agent">Agent</option>
+        </select></label>
+      </div>
+      <label>Message<textarea id="text" rows="5" required maxlength="8000"></textarea></label>
+      <div class="fields">
+        <label>Said on<input type="date" id="said" min="0001-01-01" max="9999-12-31" required></label>
+        <label>Learned on<input type="date" id="learned" max="9999-12-31" required></label>
+      </div>
+      <p class="failure" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="outline" data-close>Cancel</button>
+        <button id="save-message" class="primary">Add message</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="restriction" aria-labelledby="restriction-title">
+    <form id="restrict-form">
+      <h2 id="restriction-title">Restrict this source?</h2>
+      <p id="restriction-description"></p>
+      <p>All revisions will disappear from recall, including historical views. This action cannot be undone in the lab.</p>
+      <p class="failure" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="outline" data-close autofocus>Cancel</button>
+        <button class="danger">Restrict source</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="date-help" aria-labelledby="dates-title">
+    <h2 id="dates-title">Two views of time</h2>
+    <p><strong>Effective on</strong> asks what applied on that date. A later correction can change that answer.</p>
+    <p><strong>Known by</strong> limits the evidence to what memory had learned by that date.</p>
+    <p>Use both dates to see what an agent could have answered at the time. Leave either date blank for no limit. Choose Latest to clear both.</p>
+    <div class="actions"><button type="button" class="primary" data-close>Got it</button></div>
+  </dialog>
+</body>
+</html>

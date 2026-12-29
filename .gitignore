@@ -6,7 +6,9 @@
 /exports/
 /data/
 *.jsonl
-!tests/fixtures/**/*.jsonl
+!/tests/fixtures/codex-lab/baseline.jsonl
+!/tests/fixtures/codex-lab/distractions.jsonl
+!/tests/fixtures/codex-lab/replay.jsonl
 
 # Local credentials and developer settings
 .env
@@ -24,3 +26,7 @@
 *.backup
 *.sql.gz
 *.log
+
+# Local prototype binaries, development database and build cache
+/.local/
+/target/

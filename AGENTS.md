@@ -1,8 +1,12 @@
 # Greg’s Memory 2027
 
-Build a new personal memory service that Greg can use across Codex, Claude and Gemini. On December 29, 2026, Greg chose Rust and PostgreSQL, starting locally on his Mac. Later, host it so it works while his Mac is offline and preserve usable history when it moves to another host. A fresh agent should find permitted evidence without prompting, explain what changed and continue the right work once. The host, memory engine, model, retrieval extensions and capture policy remain open unless Greg makes a later decision.
+Build a new personal memory service that Greg can use across Codex, Claude and Gemini. On December 29, 2026, Greg chose Rust and PostgreSQL, starting locally on his Mac. Later, host it so it works while his Mac is offline and preserve usable history when it moves to another host. A fresh agent should find permitted evidence without prompting, explain what changed and continue the right work once. The host, memory engine, model, retrieval extensions, sensitive-content exclusions and retention period remain open.
 
-On December 29, Greg also decided that the service should process memory in the background without interrupting the conversation. A clear decision from Greg in an enabled source is trusted within its stated scope without a second confirmation. Occasional acknowledgments are welcome. Keep ambiguous statements provisional. Whether an inferred pattern can become a standing preference on its own remains open.
+On December 29, Greg also decided that the service should process memory in the background without interrupting the conversation. A clear decision from Greg is trusted within its stated scope without a second confirmation. Occasional acknowledgments are welcome. Keep ambiguous statements provisional. Mention an inferred preference only when Greg is already making a related decision. Never send a separate nudge. It requires Greg’s explicit approval to become a standing instruction. Repetition alone never supplies that approval.
+
+Greg wants automatic capture across all conversations in supported apps, including conversations with no project. Preserve the original app, workspace or account, project when present, conversation, speaker, time, message and revision. Keep a decision’s scope separate from its place of origin. A linked quotation is one original account. Greg favors original dialogue, summaries and extracted memories. Test derived claims against the original words. The prototype uses fictional data only. These design goals do not enable live collection or access to accounts.
+
+Greg sets outcomes and boundaries. The engineering agent owns routine choices, implementation, independent review and verification. Raise material changes in behavior, privacy, scope, cost or authority one at a time, with a recommendation. The optional lab UI is for inspecting behavior. Use code for routine testing.
 
 ## Choose a skill by the question
 
@@ -28,6 +32,6 @@ For design, planning and implementation, start with Project home for dated decis
 
 When Greg confirms a change, keep its date and scope consistent on the home Page and the affected detail Page. Flag conflicts with newer instructions. A proposal or a benchmark result alone does not change the goal.
 
-[How we build and how memory learns](https://chatgpt.com/space/page_498a274a7d9c8191af2ebae8fa8ce5ee)
+[How we build and how memory learns](https://chatgpt.com/space/page_498a274a7d9c8191af2ebae8fa8ce5ee) · [Questions for Greg and Boston](https://chatgpt.com/space/page_781314dc37108191a1da8bf58eb69097) · [Local prototype and test results](https://chatgpt.com/space/page_a8db14a8e3fc8191abc166b63c8bbef2)
 
 [Project home](https://chatgpt.com/space/page_6b33fd8dae3c8191af96af51c880dac4) · [2027 design brief](https://chatgpt.com/space/page_6eb9135bbac08191b68633bb6d9b6200) · [Plans and goals](https://chatgpt.com/space/page_6e40136d1e08819187b187db2e1f9a87) · [Design and architecture](https://chatgpt.com/space/page_fc8f7aabefec8191a393052c2b09ed0c)

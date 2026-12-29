@@ -1,0 +1,289 @@
+//! The lab records receipts. It does not perform real-world actions.
+use anyhow::Result;
+use chrono::NaiveDate;
+use greg_memory::{handoff::Review, model::*, store::Store};
+use std::sync::Arc;
+use tokio::{sync::Barrier, task::JoinSet};
+
+async fn setup(project: &str) -> Result<Store> {
+    assert!(std::env::var("GM_DATABASE")?.starts_with("gm27_test_"));
+    let db = Store::connect().await?;
+    db.init().await?;
+    db.capture(say(project, "A", 2, "We chose FernDB as the database."))
+        .await?;
+    db.capture(say(project, "B", 3, "We chose Rust for this project."))
+        .await?;
+    db.drain().await?;
+    Ok(db)
+}
+fn say(project: &str, id: &str, day: u32, body: &str) -> Capture {
+    let day = NaiveDate::from_ymd_opt(2027, 1, day).unwrap();
+    Capture {
+        request_id: id.into(),
+        origin: None,
+        message: Message {
+            project: project.into(),
+            source_id: id.into(),
+            speaker: "Alex".into(),
+            role: Role::Lead,
+            revision: 1,
+            said_on: day,
+            learned_on: day,
+            text: body.into(),
+        },
+    }
+}
+fn steps() -> Vec<String> {
+    vec!["inventory".into(), "prepare".into()]
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn only_dependent_plans_pause_and_old_values_stay_hidden() -> Result<()> {
+    let p = "tent";
+    let db = setup(p).await?;
+    let plan = db
+        .plan(p, "storage", &["database".into()], &steps())
+        .await?;
+    assert_eq!(plan.next_step.as_deref(), Some("inventory"));
+    db.plan(p, "format", &["language".into()], &steps()).await?;
+    assert!(db.complete(p, "storage", "prepare").await.is_err());
+    assert!(db.complete(p, "storage", "inventory").await?);
+    assert!(
+        db.plan(p, "storage", &["language".into()], &steps())
+            .await
+            .is_err()
+    );
+    assert!(db.resume("other", "storage").await.is_err());
+    db.capture(say(p, "C", 4, "We changed the database to BirchDB."))
+        .await?;
+    let waiting = db.resume(p, "storage").await?;
+    assert_eq!(waiting.review["database"], Review::Processing);
+    assert!(waiting.next_step.is_none() && waiting.current.is_empty());
+    db.drain().await?;
+    let fresh = Store::connect().await?;
+    let changed = fresh.resume(p, "storage").await?;
+    assert_eq!(changed.review["database"], Review::Changed);
+    assert_eq!(changed.current[0].value.as_deref(), Some("BirchDB"));
+    assert_eq!(changed.completed, ["inventory"]);
+    assert_eq!(changed.remaining, ["prepare"]);
+    assert!(changed.next_step.is_none());
+    assert!(!fresh.complete(p, "storage", "inventory").await?);
+    assert!(fresh.complete(p, "storage", "prepare").await.is_err());
+    assert_eq!(
+        fresh.resume(p, "format").await?.next_step.as_deref(),
+        Some("inventory")
+    );
+    // Current decisions and historical evidence both stay scoped.
+    let old = fresh
+        .recall(
+            p,
+            Lens {
+                as_of: NaiveDate::from_ymd_opt(2027, 1, 3),
+                known_by: None,
+            },
+        )
+        .await?;
+    assert_eq!(old.answers[0].value.as_deref(), Some("FernDB"));
+    let mut challenge = say(p, "D", 5, "We chose AspenDB as the database.");
+    challenge.message.speaker = "Charlie".into();
+    db.capture(challenge).await?;
+    db.drain().await?;
+    assert_eq!(
+        fresh.resume(p, "storage").await?.review["database"],
+        Review::Disputed
+    );
+    for key in ["A", "C", "D"] {
+        db.revoke(p, key).await?;
+    }
+    let hidden = fresh.resume(p, "storage").await?;
+    assert_eq!(hidden.review["database"], Review::Unavailable);
+    assert_eq!(hidden.completed, ["inventory"]);
+    let reply = serde_json::to_string(&hidden)?;
+    for secret in ["AspenDB", "FernDB", "BirchDB", "Charlie", "Alex"] {
+        assert!(!reply.contains(secret));
+    }
+    assert!(db.complete(p, "format", "inventory").await?);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/lab test"]
+async fn twenty_agents_can_record_each_step_only_once() -> Result<()> {
+    let project = "ledger";
+    let db = setup(project).await?;
+    db.plan(project, "T1", &["language".into()], &steps())
+        .await?;
+    for step in ["inventory", "prepare"] {
+        let start = Arc::new(Barrier::new(20));
+        let mut set = JoinSet::new();
+        for _ in 0..20 {
+            let start = start.clone();
+            let client = db.clone();
+            set.spawn(async move {
+                start.wait().await;
+                client.complete(project, "T1", step).await
+            });
+        }
+        let mut inserted = 0;
+        while let Some(result) = set.join_next().await {
+            inserted += usize::from(result??);
+        }
+        assert_eq!(inserted, 1);
+    }
+    let done = Store::connect().await?.resume(project, "T1").await?;
+    assert_eq!(done.completed, steps());
+    assert!(done.next_step.is_none() && done.remaining.is_empty());
+    assert!(db.complete(project, "T1", "invented").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn absence_is_a_scoped_observation_that_can_become_uncertain() -> Result<()> {
+    let p = "bridge";
+    let db = setup(p).await?;
+    let plan = db.plan(p, "release", &["blocker".into()], &steps()).await?;
+    assert_eq!(plan.review["blocker"], Review::Unchanged);
+    db.capture(say(p, "C", 4, "I suggest Net 30 payment terms."))
+        .await?;
+    db.drain().await?;
+    assert_eq!(
+        db.resume(p, "release").await?.review["blocker"],
+        Review::Unchanged
+    );
+    db.capture(say(p, "D", 5, "Blocker: Missing approval."))
+        .await?;
+    db.drain().await?;
+    assert_eq!(
+        db.resume(p, "release").await?.review["blocker"],
+        Review::Blocked
+    );
+    db.revoke(p, "D").await?;
+    let after = db.resume(p, "release").await?;
+    assert_eq!(after.review["blocker"], Review::Incomplete);
+    assert!(after.current.is_empty() && after.next_step.is_none());
+    assert!(
+        db.plan(p, "new", &["blocker".into()], &steps())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn a_question_keeps_a_choice_but_a_retraction_pauses_the_plan() -> Result<()> {
+    let p = "review";
+    let db = setup(p).await?;
+    db.plan(p, "store", &["database".into()], &steps()).await?;
+    db.capture(say(p, "q", 4, "Could we try LakeDB for the database?"))
+        .await?;
+    db.drain().await?;
+    assert_eq!(
+        db.resume(p, "store").await?.next_step.as_deref(),
+        Some("inventory")
+    );
+    db.capture(say(p, "deny", 5, "We haven’t chosen a database yet."))
+        .await?;
+    db.drain().await?;
+    let alert = db.resume(p, "store").await?;
+    assert!(
+        alert.next_step.is_none(),
+        "reopened decision still authorizes a plan"
+    );
+    assert_eq!(alert.current[0].status, Status::Open);
+    assert!(db.complete(p, "store", "inventory").await.is_err());
+    let past = db
+        .recall(
+            p,
+            Lens {
+                as_of: Some(NaiveDate::from_ymd_opt(2027, 1, 4).unwrap()),
+                known_by: None,
+            },
+        )
+        .await?;
+    assert_eq!(past.answers[0].value.as_deref(), Some("FernDB"));
+    db.capture(say(p, "chosen", 6, "I chose RiverDB as the database."))
+        .await?;
+    db.drain().await?;
+    let update = db.resume(p, "store").await?;
+    assert_eq!(update.review["database"], Review::Changed);
+    assert_eq!(update.current[0].value.as_deref(), Some("RiverDB"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn unrelated_persons_promise_cannot_become_the_owners_deadline() -> Result<()> {
+    let p = "schedule";
+    let db = setup(p).await?;
+    db.capture(say(p, "owner", 4, "David owns the migration."))
+        .await?;
+    let mut promise = say(p, "other", 5, "I’ll migrate the app by January 8.");
+    promise.message.role = Role::Participant;
+    promise.message.speaker = "Brian".into();
+    db.capture(promise).await?;
+    db.drain().await?;
+    let result = db.recall(p, Lens::default()).await?;
+    let owner = result
+        .answers
+        .iter()
+        .find(|a| a.key == "migration.owner")
+        .unwrap();
+    assert_eq!(owner.value.as_deref(), Some("David"));
+    assert!(
+        result
+            .answers
+            .iter()
+            .all(|a| a.key != "migration.deadline" || a.status != Status::Confirmed)
+    );
+    assert!(
+        db.plan(p, "follow", &["migration.deadline".into()], &steps())
+            .await
+            .is_err()
+    );
+    assert!(result.evidence.iter().any(|e| e.message.speaker == "Brian"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn standing_instructions_retain_scope_in_answers_and_summaries() -> Result<()> {
+    let p = "defaults";
+    let db = setup(p).await?;
+    db.capture(say(p, "s", 4, "Use Rust by default for all new services."))
+        .await?;
+    db.capture(say(p, "p", 5, "Use Python by default for new projects."))
+        .await?;
+    db.drain().await?;
+    let view = db.recall(p, Lens::default()).await?;
+    for (scope, lang) in [("new services", "Rust"), ("new projects", "Python")] {
+        let key = format!("default.language.{}", scope.replace(' ', "_"));
+        assert!(view.answers.iter().any(|a| a.key == key
+            && a.value.as_deref() == Some(lang)
+            && a.status == Status::Confirmed));
+        assert!(
+            view.summary
+                .iter()
+                .any(|l| l.text.contains(scope) && l.text.contains(lang))
+        );
+    }
+    db.capture(say(p, "s2", 6, "Use Python by default for new services."))
+        .await?;
+    db.drain().await?;
+    let result = db.recall(p, Lens::default()).await?;
+    assert!(
+        result
+            .answers
+            .iter()
+            .any(|a| a.key == "default.language.new_services" && a.status == Status::Conflict)
+    );
+    assert!(
+        result
+            .answers
+            .iter()
+            .any(|a| a.key == "default.language.new_projects" && a.status == Status::Confirmed)
+    );
+    Ok(())
+}

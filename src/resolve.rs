@@ -1,0 +1,575 @@
+//! A deterministic projection of the permitted evidence for one project.
+//! The caller supplies only the latest visible revision per source. No answers are cached.
+use crate::model::{Answer, Citation, Claim, Evidence, Kind, Lens, Message, Role, Status};
+use chrono::NaiveDate;
+use std::collections::BTreeMap;
+
+struct Fact<'a> {
+    message: &'a Message,
+    claim: &'a Claim,
+    status: Status,
+    date: NaiveDate,
+    reason: Option<&'a str>,
+    reset: bool,
+    corrected_on: Option<NaiveDate>,
+    // Keep a link into this key's history instead of copying the entire
+    // provenance chain each time the deadline is corrected.
+    prior: Option<usize>,
+    citations: Vec<Citation>,
+}
+
+impl<'a> Fact<'a> {
+    fn new(message: &'a Message, claim: &'a Claim) -> Self {
+        let status = match (message.role, claim.kind, claim.key.as_str()) {
+            (Role::Agent, _, _) => Status::Suggested,
+            (_, Kind::Question | Kind::Open, _) => Status::Open,
+            (
+                Role::Lead,
+                Kind::Preference,
+                "default.language"
+                | "default.language.new_services"
+                | "default.language.new_projects",
+            ) => Status::Confirmed,
+            (_, _, key) if key.starts_with("default.") => Status::Suggested,
+            (_, Kind::Proposal | Kind::Inference | Kind::Preference, _) => Status::Suggested,
+            (Role::Lead, Kind::Decision | Kind::Resolution | Kind::Change, _) => Status::Confirmed,
+            (_, Kind::Commitment, "migration.owner") if message.speaker == claim.value => {
+                Status::Confirmed
+            }
+            (_, Kind::Commitment, "migration.deadline") => Status::Confirmed,
+            (Role::Lead, Kind::Completion, "migration.status") => Status::Confirmed,
+            _ => Status::Reported,
+        };
+        Self {
+            message,
+            claim,
+            status,
+            date: if claim.kind == Kind::Correction {
+                message.said_on
+            } else {
+                claim.effective_on.unwrap_or(message.said_on)
+            },
+            reason: claim.reason.as_deref(),
+            reset: matches!(claim.kind, Kind::Resolution | Kind::Change),
+            corrected_on: None,
+            prior: None,
+            citations: vec![Citation {
+                source_id: message.source_id.clone(),
+                revision: message.revision,
+                speaker: message.speaker.clone(),
+                said_on: message.said_on,
+                learned_on: message.learned_on,
+                kind: claim.kind,
+                value: claim.value.clone(),
+            }],
+        }
+    }
+}
+
+/// Resolve an implicit reference only against a prior, unambiguous account by the
+/// same person in this key. Source IDs break presentation ties, never factual ties.
+fn antecedent(history: &[Fact], message: &Message) -> Option<usize> {
+    let mut latest = None;
+    for (i, fact) in history.iter().enumerate().rev() {
+        if fact.message.said_on >= message.said_on
+            || fact.date > message.said_on
+            || fact.corrected_on.is_some_and(|d| d < message.said_on)
+            || fact.status != Status::Confirmed
+            || fact.message.role != message.role
+            || fact.message.speaker != message.speaker
+        {
+            continue;
+        }
+        if let Some((_, day)) = latest {
+            if fact.message.said_on < day {
+                break;
+            }
+            // Two distinct sources on one date. There is no way to tell
+            // which one the speaker meant to amend.
+            return None;
+        }
+        latest = Some((i, fact.message.said_on));
+    }
+    latest.map(|(index, _)| index)
+}
+
+fn history<'a>(mut claims: Vec<(&'a Message, &'a Claim)>, owners: &[Fact]) -> Vec<Fact<'a>> {
+    claims.sort_by_key(|(m, c)| (m.said_on, &m.source_id, m.revision, &c.value));
+    claims.dedup();
+    let mut facts = Vec::with_capacity(claims.len());
+    for (message, claim) in claims {
+        let mut fact = Fact::new(message, claim);
+        match claim.kind {
+            Kind::Commitment
+                if claim.key == "migration.deadline" && message.role == Role::Participant =>
+            {
+                // A promise binds its speaker, never a different assignee.
+                if let Some(owner) = answer(owners, Some(fact.date))
+                    && (owner.status != Status::Confirmed
+                        || owner.value.as_ref() != Some(&message.speaker))
+                {
+                    fact.status = Status::Reported;
+                }
+            }
+            Kind::Correction
+                if fact.status == Status::Reported
+                    && (message.role == Role::Lead || claim.key == "migration.deadline") =>
+            {
+                // Never apply a correction to an inaccessible original or infer a
+                // historical date from the correction alone.
+                if let Some(i) = antecedent(&facts, message) {
+                    let target = &mut facts[i];
+                    target.corrected_on = Some(message.said_on);
+                    fact.status = Status::Confirmed;
+                    fact.date = target.date;
+                    fact.reset = target.reset;
+                    fact.reason = fact.reason.or(target.reason);
+                    fact.prior = Some(i);
+                }
+            }
+            Kind::Change
+                if message.role == Role::Participant && claim.key == "migration.deadline" =>
+            {
+                // A participant can amend their own commitment. A handover or
+                // an unresolved dispute blocks them from setting a new deadline.
+                if let Some(i) = antecedent(&facts, message)
+                    && answer(owners, Some(fact.date)).is_none_or(|owner| {
+                        owner.status == Status::Confirmed
+                            && owner.value.as_ref() == Some(&message.speaker)
+                    })
+                {
+                    fact.status = Status::Confirmed;
+                    fact.prior = Some(i);
+                }
+            }
+            Kind::Completion
+                if message.role == Role::Participant && claim.key == "migration.status" =>
+            {
+                if let Some(owner) = answer(owners, Some(fact.date))
+                    && owner.status == Status::Confirmed
+                    && owner.value.as_ref() == Some(&message.speaker)
+                {
+                    fact.status = Status::Confirmed;
+                    fact.citations.extend(owner.citations);
+                }
+            }
+            _ => {}
+        }
+        facts.push(fact);
+    }
+    facts
+}
+
+fn priority(fact: &Fact) -> u8 {
+    match fact.status {
+        Status::Confirmed if fact.message.role == Role::Lead => 5,
+        Status::Confirmed => 4,
+        Status::Open if fact.message.role == Role::Lead && fact.claim.kind == Kind::Open => 5,
+        Status::Open => 3,
+        Status::Reported => 2,
+        Status::Suggested => 1,
+        Status::Conflict => unreachable!("conflict is a result, never an input"),
+    }
+}
+
+// Keep each speaker's spelling in their citation. Restrict case folding
+// and the one supported alias to technology names, never identities.
+fn equivalent(a: &Claim, b: &Claim) -> bool {
+    let postgres =
+        |v: &str| v.eq_ignore_ascii_case("postgres") || v.eq_ignore_ascii_case("postgresql");
+    match a.key.as_str() {
+        "database" if postgres(&a.value) && postgres(&b.value) => true,
+        "database"
+        | "engine"
+        | "language"
+        | "default.language"
+        | "default.language.new_services"
+        | "default.language.new_projects" => a.value.eq_ignore_ascii_case(&b.value),
+        _ => a.value == b.value,
+    }
+}
+
+fn answer(facts: &[Fact], as_of: Option<NaiveDate>) -> Option<Answer> {
+    let mut current: Vec<_> = facts
+        .iter()
+        .filter(|f| f.corrected_on.is_none() && as_of.is_none_or(|day| f.date <= day))
+        .collect();
+    // A lead can explicitly reopen their own earlier choice. A question
+    // cannot. Another lead's still-live decision remains a disagreement.
+    let mut reopened = BTreeMap::new();
+    for fact in &current {
+        if fact.message.role == Role::Lead && fact.claim.kind == Kind::Open {
+            let last = reopened.entry(&fact.message.speaker).or_insert(fact.date);
+            *last = (*last).max(fact.date);
+        }
+    }
+    if !reopened.is_empty() {
+        current.retain(|f| {
+            f.message.role != Role::Lead
+                || reopened
+                    .get(&f.message.speaker)
+                    .is_none_or(|day| f.date >= *day)
+        });
+        if let Some(day) = current
+            .iter()
+            .filter(|f| f.status == Status::Confirmed && f.message.role == Role::Lead)
+            .map(|f| f.date)
+            .max()
+        {
+            current.retain(|f| f.claim.kind != Kind::Open || f.date >= day);
+        }
+    }
+    let highest = current.iter().map(|f| priority(f)).max()?;
+    current.retain(|f| priority(f) == highest);
+    if let Some(start) = current
+        .iter()
+        .filter(|f| f.status == Status::Confirmed && f.reset)
+        .map(|f| f.date)
+        .max()
+    {
+        current.retain(|f| f.date >= start);
+    }
+
+    let first = current[0];
+    let unanimous = current.iter().all(|f| equivalent(first.claim, f.claim));
+    let status = if !unanimous && current.iter().any(|fact| fact.status == Status::Confirmed) {
+        Status::Conflict
+    } else {
+        first.status
+    };
+    let has_value = unanimous && status != Status::Open;
+    let mut reasons = current.iter().filter_map(|f| f.reason);
+    let reason = reasons
+        .next()
+        .filter(|r| has_value && reasons.all(|other| other == *r));
+    let mut citations = Vec::new();
+    for fact in &current {
+        let mut source = Some(*fact);
+        while let Some(item) = source {
+            citations.extend_from_slice(&item.citations);
+            source = item.prior.map(|i| &facts[i]);
+        }
+    }
+    Some(Answer {
+        key: first.claim.key.clone(),
+        status,
+        value: has_value.then(|| first.claim.value.clone()),
+        effective_on: current
+            .iter()
+            .map(|f| f.date)
+            .min()
+            .filter(|_| status != Status::Conflict),
+        reason: reason.map(str::to_owned),
+        citations,
+    })
+}
+
+pub fn resolve(evidence: &[Evidence], lens: &Lens) -> Vec<Answer> {
+    // Apply the knowledge cutoff before linking corrections to their sources.
+    // Apply valid time afterwards, so a later correction can repair an earlier answer.
+    let mut grouped = BTreeMap::<&str, Vec<_>>::new();
+    for item in evidence {
+        if lens
+            .known_by
+            .is_some_and(|day| item.message.learned_on > day)
+        {
+            continue;
+        }
+        for claim in &item.claims {
+            grouped
+                .entry(&claim.key)
+                .or_default()
+                .push((&item.message, claim));
+        }
+    }
+    let owners = history(grouped.remove("migration.owner").unwrap_or_default(), &[]);
+    let mut answers: Vec<_> = answer(&owners, lens.as_of).into_iter().collect();
+    answers.extend(
+        grouped
+            .into_values()
+            .filter_map(|claims| answer(&history(claims, &owners), lens.as_of)),
+    );
+    answers.sort_by(|a, b| a.key.cmp(&b.key));
+    answers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2027, 4, d).unwrap()
+    }
+
+    fn event(id: &str, d: u32, role: Role, kind: Kind, key: &str, value: &str) -> Evidence {
+        Evidence {
+            origin: crate::model::Origin::local("Relay", id),
+            references: Vec::new(),
+            message: Message {
+                project: "Relay".into(),
+                source_id: id.into(),
+                revision: 1,
+                speaker: "Ari".into(),
+                role,
+                text: String::new(),
+                said_on: day(d),
+                learned_on: day(d),
+            },
+            claims: vec![Claim {
+                key: key.into(),
+                value: value.into(),
+                kind,
+                effective_on: None,
+                reason: None,
+            }],
+        }
+    }
+
+    fn at(items: &[Evidence], valid: u32, known: u32) -> Vec<Answer> {
+        resolve(
+            items,
+            &Lens {
+                as_of: Some(day(valid)),
+                known_by: Some(day(known)),
+            },
+        )
+    }
+
+    #[test]
+    fn a_late_decision_can_answer_history_but_was_not_known_then() {
+        let mut e = event("choice", 7, Role::Lead, Kind::Decision, "database", "Larch");
+        e.claims[0].effective_on = Some(day(3));
+        e.message.learned_on = day(8);
+        e.message.revision = 3;
+        let items = [e];
+        assert!(at(&items, 2, 8).is_empty());
+        assert!(at(&items, 3, 7).is_empty());
+        let decision = &at(&items, 3, 8)[0];
+        assert_eq!(decision.status, Status::Confirmed);
+        assert_eq!(decision.effective_on, Some(day(3)));
+        assert_eq!(decision.reason, None);
+        assert_eq!(decision.citations[0].revision, 3);
+        assert_eq!(decision.citations[0].said_on, day(7));
+        assert_eq!(decision.citations[0].learned_on, day(8));
+    }
+
+    #[test]
+    fn proposals_do_not_close_questions_or_authorize_standing_rules() {
+        let key = "default.language";
+        let mut items: Vec<_> = (0..20)
+            .map(|n| event(&n.to_string(), 1, Role::Agent, Kind::Preference, key, "Elm"))
+            .collect();
+        items.push(event("guess", 2, Role::Lead, Kind::Inference, key, "Elm"));
+        items.push(event("project", 3, Role::Lead, Kind::Decision, key, "Elm"));
+        assert_eq!(at(&items, 4, 4)[0].status, Status::Suggested);
+        items.push(event("rule", 5, Role::Lead, Kind::Preference, key, "Swift"));
+        items.push(event(
+            "idea",
+            5,
+            Role::Agent,
+            Kind::Decision,
+            "engine",
+            "Maple",
+        ));
+        items.push(event(
+            "query",
+            5,
+            Role::Lead,
+            Kind::Question,
+            "engine",
+            "Maple",
+        ));
+        let answers = at(&items, 5, 5);
+        assert_eq!(answers[0].status, Status::Confirmed);
+        assert_eq!(answers[0].value.as_deref(), Some("Swift"));
+        assert_eq!(answers[0].citations.len(), 1);
+        assert_eq!(answers[1].status, Status::Open);
+        assert_eq!(answers[1].value, None);
+    }
+
+    #[test]
+    fn spelling_variants_retain_both_accounts_without_creating_a_dispute() {
+        let items = [
+            event(
+                "one",
+                1,
+                Role::Lead,
+                Kind::Decision,
+                "database",
+                "PostgreSQL",
+            ),
+            event("two", 2, Role::Lead, Kind::Decision, "database", "postgres"),
+        ];
+        let decision = &at(&items, 2, 2)[0];
+        assert_eq!(decision.status, Status::Confirmed);
+        assert_eq!(decision.effective_on, Some(day(1)));
+        assert_eq!(decision.citations[0].value, "PostgreSQL");
+        assert_eq!(decision.citations[1].value, "postgres");
+    }
+
+    #[test]
+    fn conflict_survives_replay_and_a_new_claim_until_explicitly_resolved() {
+        let key = "migration.owner";
+        let mut items = vec![
+            event("old", 1, Role::Lead, Kind::Decision, key, "Lex"),
+            event("handover", 2, Role::Lead, Kind::Change, key, "Jo"),
+            event("dispute", 3, Role::Lead, Kind::Decision, key, "Lex"),
+            event("repeat", 4, Role::Lead, Kind::Decision, key, "Jo"),
+            event("settled", 6, Role::Lead, Kind::Resolution, key, "Jo"),
+        ];
+        assert_eq!(at(&items, 1, 6)[0].value.as_deref(), Some("Lex"));
+        assert_eq!(at(&items, 2, 6)[0].value.as_deref(), Some("Jo"));
+        let disputed = at(&items, 4, 6);
+        assert_eq!(disputed[0].status, Status::Conflict);
+        assert_eq!(disputed[0].value, None);
+        assert_eq!(disputed[0].citations.len(), 3);
+        items.push(items[1].clone());
+        items.reverse();
+        assert_eq!(disputed, at(&items, 4, 6));
+        let resolved = &at(&items, 6, 6)[0];
+        assert_eq!(resolved.status, Status::Confirmed);
+        assert_eq!(resolved.citations.len(), 1);
+        assert_eq!(resolved.citations[0].source_id, "settled");
+    }
+
+    #[test]
+    fn correction_fixes_a_promise_retroactively_but_change_preserves_history() {
+        let key = "migration.deadline";
+        let mut promise = event(
+            "promise",
+            2,
+            Role::Participant,
+            Kind::Commitment,
+            key,
+            "2027-04-09",
+        );
+        promise.claims[0].reason = Some("the test window closes".into());
+        let correction = event(
+            "repair",
+            5,
+            Role::Participant,
+            Kind::Correction,
+            key,
+            "2027-04-12",
+        );
+        let change = event(
+            "move",
+            8,
+            Role::Participant,
+            Kind::Change,
+            key,
+            "2027-04-16",
+        );
+        let items = [change, correction, promise];
+        assert_eq!(at(&items, 3, 4)[0].value.as_deref(), Some("2027-04-09"));
+        let repaired = &at(&items, 3, 8)[0];
+        assert_eq!(repaired.value.as_deref(), Some("2027-04-12"));
+        assert_eq!(repaired.effective_on, Some(day(2)));
+        assert_eq!(repaired.reason.as_deref(), Some("the test window closes"));
+        assert_eq!(repaired.citations[0].source_id, "repair");
+        assert_eq!(repaired.citations[1].source_id, "promise");
+        let changed = &at(&items, 8, 8)[0];
+        assert_eq!(changed.value.as_deref(), Some("2027-04-16"));
+        assert_eq!(changed.effective_on, Some(day(8)));
+        assert_eq!(changed.reason, None);
+    }
+
+    #[test]
+    fn missing_or_mismatched_source_cannot_anchor_a_correction() {
+        let key = "migration.deadline";
+        let original = event(
+            "original",
+            2,
+            Role::Participant,
+            Kind::Commitment,
+            key,
+            "2027-04-10",
+        );
+        let mut other = event(
+            "other",
+            5,
+            Role::Participant,
+            Kind::Correction,
+            key,
+            "2027-04-12",
+        );
+        other.message.speaker = "Lex".into();
+        other.claims[0].effective_on = Some(day(2));
+        assert!(at(std::slice::from_ref(&other), 3, 6).is_empty());
+        assert_eq!(
+            at(std::slice::from_ref(&other), 6, 6)[0].status,
+            Status::Reported
+        );
+        let current = &at(&[other, original], 6, 6)[0];
+        assert_eq!(current.value.as_deref(), Some("2027-04-10"));
+        assert_eq!(current.citations.len(), 1);
+    }
+
+    #[test]
+    fn former_owner_cannot_change_deadline_after_handover() {
+        let key = "migration.deadline";
+        let mut promise = event(
+            "first",
+            1,
+            Role::Participant,
+            Kind::Commitment,
+            key,
+            "2027-04-18",
+        );
+        promise.claims.push(Claim {
+            key: "migration.owner".into(),
+            value: promise.message.speaker.clone(),
+            kind: Kind::Commitment,
+            effective_on: None,
+            reason: None,
+        });
+        let handover = event(
+            "handover",
+            4,
+            Role::Lead,
+            Kind::Change,
+            "migration.owner",
+            "Lex",
+        );
+        let moved = event("new", 7, Role::Participant, Kind::Change, key, "2027-04-20");
+        let answers = at(&[moved, promise, handover], 8, 8);
+        assert_eq!(answers[0].value.as_deref(), Some("2027-04-18"));
+        assert_eq!(answers[1].value.as_deref(), Some("Lex"));
+    }
+
+    #[test]
+    fn only_an_owner_can_confirm_participant_completion() {
+        let owner = event(
+            "promise",
+            1,
+            Role::Participant,
+            Kind::Commitment,
+            "migration.owner",
+            "Ari",
+        );
+        let completion = event(
+            "finished",
+            4,
+            Role::Participant,
+            Kind::Completion,
+            "migration.status",
+            "completed",
+        );
+        assert_eq!(at(std::slice::from_ref(&owner), 4, 4).len(), 1);
+        assert_eq!(
+            at(std::slice::from_ref(&completion), 4, 4)[0].status,
+            Status::Reported
+        );
+        let mut items = vec![owner, completion];
+        assert_eq!(at(&items, 4, 4)[1].status, Status::Confirmed);
+        items.push(event(
+            "reassign",
+            3,
+            Role::Lead,
+            Kind::Change,
+            "migration.owner",
+            "Lex",
+        ));
+        assert_eq!(at(&items, 4, 4)[1].status, Status::Reported);
+    }
+}

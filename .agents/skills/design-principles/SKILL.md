@@ -9,7 +9,9 @@ Start with the behavior at stake. Show what Greg should see in a fresh session a
 
 ## What is settled
 
-Greg chose PostgreSQL for this project on December 29, 2026. He wants a portable service hosted in the cloud that continues working with his computer offline. His interest in GBrain, Hindsight and Flywheel left the engine open. Check for a later explicit decision before relying on this starting point. Do not infer a hosting provider, extension, implementation language or rationale from the database choice.
+Greg chose Rust and PostgreSQL on December 29, 2026. Build locally first. Host later so the service works while the original computer is offline. He wants automatic capture across conversations, traceable back to the original app, workspace, project if one exists, conversation, speaker and source revision. Check for newer decisions. The engine, model, hosting provider, live access and retention policy remain open.
+
+A clear decision establishes its own authority within scope without a second confirmation. Keep memory in the background. Mention inferred preferences only during a related choice. Repetition alone never establishes a standing instruction. Test corrections against original words, including the case where a summary gets the intent wrong.
 
 ## Apply the relevant principles
 
