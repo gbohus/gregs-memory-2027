@@ -36,7 +36,7 @@
   <main class="wrap">
     <section class="toolbar" aria-label="Project and dates">
       <div class="selection">
-        <label class="eyebrow" for="project">Lab project</label>
+        <label class="eyebrow" for="project">Project filter</label>
         <div class="picker">
           <h1 id="project-title">Loading…</h1>
           <svg aria-hidden="true"><use href="#icon-down"/></svg>
@@ -53,19 +53,20 @@
         </button>
       </div>
     </section>
+    <p id="scope-note" hidden>Each decision keeps its original scope. Inspect a group to trace its evidence or make changes.</p>
     <div id="error" class="notice" role="alert" hidden>
       <span></span><button id="retry" class="outline">Try again</button>
     </div>
     <p class="sr" role="status" id="announcement"></p>
     <nav aria-label="Workspace sections">
-      <a href="#conversation">Conversation</a>
+      <a href="#conversation">Conversations</a>
       <a href="#recall">Agent recall</a>
     </nav>
     <div class="workspace" id="workspace">
       <section id="conversation" aria-labelledby="conversation-label">
         <div class="section-bar">
           <h2 id="conversation-label">Conversation</h2>
-          <button id="add-message" class="outline" disabled>
+          <button id="add-message" class="outline" hidden disabled>
             <svg aria-hidden="true"><use href="#icon-plus"/></svg>Add message
           </button>
         </div>

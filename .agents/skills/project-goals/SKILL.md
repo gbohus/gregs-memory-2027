@@ -11,6 +11,8 @@ The overall goal is to continue work across agents without repeating history, wi
 
 ## Pick measures that distinguish failures
 
+Greg chose one personal memory across all permitted work, with Model Context Protocol (MCP) as the connection. Test a fresh unfiltered reader against two projects with different decisions, identical local IDs and a conversation without a project. Require the correct origin for each answer, no invented universal rule, no next step for an ambiguous task and no withdrawn evidence even in a historical answer. Record what a reader can recover when the history exceeds a tool response.
+
 Select only the measures that answer the request. Define the unit, denominator, observation method and time window. Keep a target, a measured baseline and the latest result distinct. Label suggested thresholds as proposals. Leave missing numbers unknown.
 
 | Outcome | What to measure |

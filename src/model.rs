@@ -37,6 +37,12 @@ pub struct Capture {
 #[serde(deny_unknown_fields)]
 pub struct Origin {
     pub app: String,
+    /// Source account used for capture. Omit when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// Native author identifier. Neither identifier grants access or authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_id: Option<String>,
     pub workspace_id: String,
     pub workspace: String,
     pub project_id: Option<String>,
@@ -56,6 +62,8 @@ impl Origin {
     pub fn local(project: &str, source_id: &str) -> Self {
         Self {
             app: "Memory lab".into(),
+            account_id: None,
+            actor_id: None,
             workspace_id: "local".into(),
             workspace: "Fictional workspace".into(),
             project_id: Some(project.into()),

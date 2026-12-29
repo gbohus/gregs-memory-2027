@@ -13,6 +13,14 @@ use tokio_postgres::{Client, Config, GenericClient, NoTls, Row, Transaction, typ
 
 const SCHEMA: &str = include_str!("../sql/001_lab.sql");
 const EXTRACTOR: i32 = 3;
+// Discover visible work and unfinished conversations, including those that
+// have not yielded their first message. A withdrawn origin alone is hidden.
+const PERSONAL_SCOPES: &str = "SELECT project FROM gm.origins WHERE revoked_at IS NULL
+     UNION SELECT i.project FROM gm.intake_sessions i
+     WHERE i.paused OR i.partial OR EXISTS (
+       SELECT FROM gm.intake_slots s WHERE s.session_id=i.session_id
+       AND (s.state IN ('missing','filtered','paused') OR s.conflict_since IS NOT NULL))
+     ORDER BY project";
 
 #[derive(Debug, thiserror::Error)]
 pub enum LabError {
@@ -213,12 +221,7 @@ impl Store {
 
     pub async fn projects(&self) -> Result<Vec<String>> {
         let db = self.client().await?;
-        let rows = db
-            .query(
-                "SELECT DISTINCT project FROM gm.origins ORDER BY project",
-                &[],
-            )
-            .await?;
+        let rows = db.query(PERSONAL_SCOPES, &[]).await?;
         Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
@@ -368,6 +371,44 @@ impl Store {
         tx.commit().await?;
         Ok(result)
     }
+
+    /// One consistent read across personal work. Resolve choices, revisions
+    /// and coverage in their original groups, even for identical source IDs.
+    pub async fn recall_all(&self, lens: Lens) -> Result<Vec<Snapshot>> {
+        validate_lens(&lens)?;
+        let mut db = self.client().await?;
+        let tx = db
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let mut groups = Vec::new();
+        for row in tx.query(PERSONAL_SCOPES, &[]).await? {
+            let view = snapshot(&tx, row.try_get(0)?, lens.clone()).await?;
+            if !view.evidence.is_empty()
+                || view.pending > 0
+                || view.failed > 0
+                || view.awaiting_transcript
+                || view.excluded
+            {
+                groups.push(view);
+            }
+        }
+        tx.commit().await?;
+        Ok(groups)
+    }
+
+    pub async fn recall_view(
+        &self,
+        project: Option<&str>,
+        lens: Lens,
+    ) -> Result<serde_json::Value> {
+        Ok(match project {
+            Some(id) => serde_json::to_value(self.recall(id, lens).await?)?,
+            None => serde_json::json!({"scope":"all","projects":self.recall_all(lens).await?}),
+        })
+    }
 }
 
 pub(crate) async fn insert_source(tx: &Transaction<'_>, input: &Capture) -> Result<Receipt> {
@@ -467,6 +508,17 @@ pub(crate) async fn insert_source(tx: &Transaction<'_>, input: &Capture) -> Resu
     })
 }
 
+fn validate_lens(lens: &Lens) -> Result<()> {
+    if [lens.as_of, lens.known_by]
+        .into_iter()
+        .flatten()
+        .any(|day| !valid_date(day))
+    {
+        return Err(LabError::Invalid("Use calendar dates from year 1 through 9999.").into());
+    }
+    Ok(())
+}
+
 // The visibility filter precedes projection. Newest known revision wins even if
 // processing it is delayed, so a pending edit cannot reveal its obsolete value.
 pub(crate) async fn snapshot(
@@ -475,13 +527,7 @@ pub(crate) async fn snapshot(
     lens: Lens,
 ) -> Result<Snapshot> {
     valid_id(project)?;
-    if [lens.as_of, lens.known_by]
-        .into_iter()
-        .flatten()
-        .any(|day| !valid_date(day))
-    {
-        return Err(LabError::Invalid("Use calendar dates from year 1 through 9999.").into());
-    }
+    validate_lens(&lens)?;
     let coverage=db.query_one(
         "SELECT COALESCE(bool_or(
             i.partial AND ($2::date IS NULL OR i.partial_since <= $2)

@@ -9,6 +9,12 @@ use std::collections::BTreeMap;
 const BASELINE: &[u8] = include_bytes!("../tests/fixtures/codex-lab/baseline.jsonl");
 const SESSION: &str = "fiction-101";
 
+// Both fictional Codex adapters use the same fixed participants. Neither
+// message content nor a display name is a source of identity.
+pub(crate) const ACCOUNT_ID: &str = "fiction-account-01";
+pub(crate) const USER_ID: &str = "fiction-user-01";
+pub(crate) const ASSISTANT_ID: &str = "fiction-assistant-01";
+
 pub fn sample(project: &str) -> Result<Vec<Capture>> {
     let suffix = project
         .strip_prefix("atlas-")
@@ -62,35 +68,39 @@ impl Reader {
         rows.sort_by_key(|(_, (time, _, _))| *time);
         Ok(rows
             .into_iter()
-            .map(|(id, (time, role, text))| Capture {
-                request_id: format!("{SESSION}-{id}"),
-                message: Message {
-                    project: project.into(),
-                    source_id: id.clone(),
-                    revision: 1,
-                    speaker: if role == Role::Lead {
-                        "Riley"
-                    } else {
-                        "Assistant"
-                    }
-                    .into(),
-                    role,
-                    text,
-                    said_on: time.date_naive(),
-                    learned_on: time.date_naive(),
-                },
-                origin: Some(Origin {
-                    app: "Codex".into(),
-                    workspace_id: "fiction-studio".into(),
-                    workspace: "Fictional studio".into(),
-                    project_id: Some("atlas".into()),
-                    project: Some("Atlas".into()),
-                    conversation_id: SESSION.into(),
-                    conversation: "Database review".into(),
-                    turn_id: None,
-                    message_id: id,
-                    sent_at: Some(time),
-                }),
+            .map(|(id, (time, role, text))| {
+                let (speaker, actor_id) = if role == Role::Lead {
+                    ("Riley", USER_ID)
+                } else {
+                    ("Assistant", ASSISTANT_ID)
+                };
+                Capture {
+                    request_id: format!("{SESSION}-{id}"),
+                    message: Message {
+                        project: project.into(),
+                        source_id: id.clone(),
+                        revision: 1,
+                        speaker: speaker.into(),
+                        role,
+                        text,
+                        said_on: time.date_naive(),
+                        learned_on: time.date_naive(),
+                    },
+                    origin: Some(Origin {
+                        app: "Codex".into(),
+                        account_id: Some(ACCOUNT_ID.into()),
+                        actor_id: Some(actor_id.into()),
+                        workspace_id: "fiction-studio".into(),
+                        workspace: "Fictional studio".into(),
+                        project_id: Some("atlas".into()),
+                        project: Some("Atlas".into()),
+                        conversation_id: SESSION.into(),
+                        conversation: "Database review".into(),
+                        turn_id: None,
+                        message_id: id,
+                        sent_at: Some(time),
+                    }),
+                }
             })
             .collect())
     }

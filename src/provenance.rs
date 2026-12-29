@@ -15,6 +15,8 @@ fn validate(origin: &Origin) -> Result<()> {
         &origin.message_id,
     ]
     .into_iter()
+    .chain(origin.account_id.iter())
+    .chain(origin.actor_id.iter())
     .chain(origin.project_id.iter())
     .chain(origin.turn_id.iter())
     {

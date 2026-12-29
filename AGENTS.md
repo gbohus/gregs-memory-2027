@@ -2,6 +2,8 @@
 
 Build a new personal memory service for local Codex sessions on Greg’s Mac. On December 29, 2026, Greg chose Rust and PostgreSQL. A fresh Codex session should find permitted evidence without prompting, explain what changed and continue the right work once. The memory engine, model, retrieval extensions, retention period and live rollout remain open.
 
+Greg chose Model Context Protocol (MCP) as the agent connection on December 29, 2026. One personal memory spans all permitted work by default, including conversations without a project. Project filters are optional. Apply a choice only within its stated scope even when it is discovered elsewhere. Preserve app, account, workspace, project, conversation, author, message and revision when known for future reader roles. A speaker’s role describes their authority over a claim. It grants no read access. Connecting an agent does not activate capture.
+
 On December 29, 2026, Greg deferred Claude and Gemini integration, cloud hosting and cross-device access. Keep each out of implementation, testing and active milestones until Greg explicitly asks to resume it. This supersedes the earlier hosting and cross-client plans. Local backup and restore are still in scope.
 
 On December 29, Greg also decided that the service should process memory in the background without interrupting the conversation. A clear decision from Greg is trusted within its stated scope without a second confirmation. Occasional acknowledgments are welcome. Keep ambiguous statements provisional. Mention an inferred preference only when Greg is already making a related decision. Never send a separate nudge. It requires Greg’s explicit approval to become a standing instruction. Repetition alone never supplies that approval.

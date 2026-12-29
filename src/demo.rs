@@ -60,6 +60,8 @@ pub async fn create(db: &Store, scenario: &str) -> Result<String> {
         let originals = crate::codex_sample::sample(&project)?;
         let quote = Origin {
             app: "Slack".into(),
+            account_id: None,
+            actor_id: None,
             workspace_id: "studio-sandbox".into(),
             workspace: "Fictional studio".into(),
             project_id: None,

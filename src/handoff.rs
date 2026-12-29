@@ -43,6 +43,16 @@ pub struct Handoff {
     pub current: Vec<Answer>,
 }
 
+/// A task ID may have a different meaning in each project. Even the last
+/// directory page is a list of candidates, never a decision to advance.
+pub fn ambiguous_task(task: &str, projects: &[Handoff]) -> serde_json::Value {
+    serde_json::json!({
+        "ambiguous":true, "task_id":task, "next_step":null,
+        "project_ids":projects.iter().map(|p| &p.project).collect::<Vec<_>>(),
+        "message":"This task ID occurs in multiple projects. Specify the project before continuing."
+    })
+}
+
 fn support(answer: &Answer) -> BTreeSet<SourceRef> {
     answer
         .citations
@@ -323,6 +333,33 @@ impl Store {
         let view = read_task(&tx, project, task, &snap).await?;
         tx.commit().await?;
         Ok(view)
+    }
+
+    /// Look up a task without guessing a project. The list of candidates and
+    /// the evidence supporting each handoff come from the same transaction.
+    pub async fn resume_all(&self, task: &str) -> Result<Vec<Handoff>> {
+        valid_id(task)?;
+        let mut db = self.client().await?;
+        let tx = db
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let mut views = Vec::new();
+        for row in tx
+            .query(
+                "SELECT project FROM gm.tasks WHERE task_id=$1 ORDER BY project",
+                &[&task],
+            )
+            .await?
+        {
+            let id: &str = row.try_get(0)?;
+            let snap = snapshot(&tx, id, Lens::default()).await?;
+            views.push(read_task(&tx, id, task, &snap).await?);
+        }
+        tx.commit().await?;
+        Ok(views)
     }
 
     pub async fn resume(&self, project: &str, task: &str) -> Result<Handoff> {

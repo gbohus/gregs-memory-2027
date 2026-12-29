@@ -5,7 +5,7 @@ const knownBy = byId("known-by");
 const messages = byId("messages");
 const answers = byId("answers");
 const status = byId("status");
-const projectStorage = "gregs-memory-2027:project";
+const allWork = "All work";
 const dateFormat = new Intl.DateTimeFormat("en-US", {
   month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
 });
@@ -97,7 +97,7 @@ function sourceDetails(item, metadata) {
   const related = count + (count === 1 ? " related reference" : " related references");
   const label = "Source details" + (count ? " · " + related : "");
   if (metadata) {
-    metadata.append(element("bdi", "app-name", origin.app));
+    if (project.value) metadata.append(element("bdi", "app-name", origin.app));
     summary.append(metadata);
     summary.className = "message-source";
   } else {
@@ -133,14 +133,13 @@ async function api(name, data) {
   return body;
 }
 
-function drawMessages() {
-  messages.replaceChildren();
-  if (!snapshot.evidence.length) {
-    messages.append(element("li", "empty", snapshot.pending
+function drawMessages(view, rows) {
+  if (!view.evidence.length) {
+    rows.append(element("li", "empty", view.pending
       ? "Processing the conversation…"
       : filtered() ? "No visible messages for these dates." : "No messages are visible in this project."));
   }
-  for (const item of snapshot.evidence) {
+  for (const item of view.evidence) {
     const row = element("li", "message");
     row.tabIndex = -1;
     row.dataset.source = stamp(item);
@@ -155,14 +154,19 @@ function drawMessages() {
     if (item.learned_on !== item.said_on) {
       dates.append(element("span", "", "Learned " + formatDate(item.learned_on)));
     }
-    if (!item.claims.length && !snapshot.pending) {
+    if (!item.claims.length && !view.pending) {
       dates.append(element("span", "", "No recognized claim"));
     }
-    body.append(name, element("p", "utterance", item.text), item.origin ? sourceDetails(item, dates) : dates);
+    body.append(name, element("p", "utterance", item.text));
+    if (!project.value && item.origin) body.append(sourcePath(item.origin));
+    body.append(item.origin ? sourceDetails(item, dates) : dates);
+    row.append(avatar, body);
+    rows.append(row);
+    if (!project.value) continue;
     const tools = element("div", "tools");
     const edit = action("edit", "Edit message " + stamp(item), () => openEditor(item));
-    const fromIntake = snapshot.project.startsWith("sim-");
-    edit.disabled = fromIntake || filtered() || snapshot.pending > 0;
+    const fromIntake = view.project.startsWith("sim-");
+    edit.disabled = fromIntake || filtered() || view.pending > 0;
     if (edit.disabled) edit.title = fromIntake ? "Use the original synthetic stream to make changes"
       : filtered() ? "Choose Latest to edit" : "Waiting for the latest revision";
     tools.append(edit, action("restrict", "Restrict source " + item.source_id, () => {
@@ -171,19 +175,20 @@ function drawMessages() {
         "Remove access to " + item.speaker + "’s message " + item.source_id + " in " + item.project + "?";
       openDialog("restriction");
     }));
-    row.append(avatar, body, tools);
-    messages.append(row);
+    row.append(tools);
   }
 }
 
-function sourceButton(source, kind, value) {
+// A source ID and revision identify a message only within one scope.
+function jumpToSource(rows, source) {
+  const row = [...rows.children].find(node => node.dataset.source === stamp(source));
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ block: "center" });
+}
+
+function sourceButton(source, kind, value, rows = messages) {
   const label = "Show " + source.speaker + "’s " + kind + " in " + stamp(source);
-  const button = action("refer", label, () => {
-    const row = [...messages.children].find(node => node.dataset.source === stamp(source));
-    if (!row) return;
-    row.focus({ preventScroll: true });
-    row.scrollIntoView({ block: "center" });
-  });
+  const button = action("refer", label, () => jumpToSource(rows, source));
   button.className = "citation";
   const detail = value && kind !== "open" ? " · " + value : "";
   button.append(reference(source),
@@ -216,6 +221,19 @@ function history(key) {
   return details;
 }
 
+function appendCitations(panel, answer, visible, rows) {
+  for (const source of answer.citations) {
+    const item = visible.get(stamp(source));
+    const attribution = element("div", "attribution");
+    attribution.append(sourceButton(source, source.kind, source.value !== answer.value ? source.value : null, rows));
+    if (item?.origin) {
+      attribution.append(sourcePath(item.origin));
+      if (project.value) attribution.append(sourceDetails(item));
+    }
+    panel.append(attribution);
+  }
+}
+
 function explanation(answer) {
   const panel = element("div", "explanation");
   if (answer.effective_on) {
@@ -229,13 +247,7 @@ function explanation(answer) {
     panel.append(element("p", "reason", "No reason recorded."));
   }
   const visible = new Map(snapshot.evidence.map(item => [stamp(item), item]));
-  for (const source of answer.citations) {
-    const item = visible.get(stamp(source));
-    const attribution = element("div", "attribution");
-    attribution.append(sourceButton(source, source.kind, source.value !== answer.value ? source.value : null));
-    if (item?.origin) attribution.append(sourcePath(item.origin), sourceDetails(item));
-    panel.append(attribution);
-  }
+  appendCitations(panel, answer, visible, messages);
   const past = history(answer.key);
   if (past) panel.append(past);
   return panel;
@@ -255,23 +267,19 @@ function selectAnswer(key) {
   }
 }
 
-function briefing() {
+function briefing(view, rows) {
   const details = element("details", "brief");
   const heading = element("summary");
   heading.append(icon("refer"), "Conversation summary", icon("down"));
   details.append(heading);
   const list = element("ul");
-  for (const point of snapshot.summary) {
+  for (const point of view.summary) {
     const line = element("li");
     line.append(element("span", "", point.text));
     for (const source of point.sources) {
       const jump = element("button", "brief-source", stamp(source));
       jump.title = "Show original message";
-      jump.addEventListener("click", () => {
-        const target = [...messages.children].find(row => row.dataset.source === stamp(source));
-        target?.focus({ preventScroll: true });
-        target?.scrollIntoView({ block: "center" });
-      });
+      jump.addEventListener("click", () => jumpToSource(rows, source));
       line.append(jump);
     }
     list.append(line);
@@ -280,35 +288,33 @@ function briefing() {
   return details;
 }
 
-function drawAnswers() {
-  const { pending, failed } = snapshot;
+function drawAnswers(view, list, rows) {
+  const { pending, failed } = view;
   const warnings = [];
   if (pending) warnings.push(pending + " pending");
   if (failed) warnings.push(failed + " failed");
-  if (snapshot.awaiting_transcript) warnings.push("Waiting for source");
-  if (snapshot.excluded) warnings.push("Partial history");
-  status.textContent = warnings.length ? warnings.join(" · ") : filtered() ? "Historical" : "Current";
-  status.className = warnings.length ? "working" : "ready";
-  answers.replaceChildren();
-  if (snapshot.summary?.length && !warnings.length) answers.append(briefing());
+  if (view.awaiting_transcript) warnings.push("Waiting for source");
+  if (view.excluded) warnings.push("Partial history");
+  if (view.summary?.length && !warnings.length) list.append(briefing(view, rows));
   if (warnings.length) {
-    const notice = snapshot.answers.length ? "Provisional view. " : "Answers are paused. ";
-    answers.append(element("p", "notice", notice + (snapshot.awaiting_transcript
+    const detail = project.value ? "" : warnings.join(" · ") + ". ";
+    const notice = view.answers.length ? "Provisional view. " : "Answers are paused. ";
+    list.append(element("p", "notice", detail + notice + (view.awaiting_transcript
       ? "A turn is incomplete or its deliveries disagree. Recheck the transcript."
-      : snapshot.excluded && !failed && !pending ? "Some dialogue is outside the available history."
+      : view.excluded && !failed && !pending ? "Some dialogue is outside the available history."
       : pending
       ? "Updates are processing in the background."
       : "Some messages could not be processed.")));
-  } else if (!snapshot.answers.length) {
-    answers.append(element("p", "empty", filtered()
+  } else if (!view.answers.length) {
+    list.append(element("p", "empty", filtered()
       ? "No answers for these dates. Choose Latest to see all available evidence."
       : "There are no supported answers in the visible conversation."));
   }
-  for (const answer of snapshot.answers) {
+  const visible = project.value ? null : new Map(view.evidence.map(item => [stamp(item), item]));
+  for (const answer of view.answers) {
     const article = element("article");
     article.dataset.key = answer.key;
     const button = element("button", "answer");
-    button.setAttribute("aria-controls", "messages");
     const label = element("span", "topic", title(answer.key));
     label.append(icon("down"));
     const badge = element("span", "state " + answer.status, title(answer.status));
@@ -319,14 +325,65 @@ function drawAnswers() {
       reported: "Different reports",
     }[answer.status] || "No single answer";
     button.append(label, badge, element("span", "value", answer.value ?? fallback));
-    button.addEventListener("click", () => selectAnswer(answer.key));
     article.append(button);
-    answers.append(article);
+    if (project.value) {
+      button.setAttribute("aria-controls", "messages");
+      button.addEventListener("click", () => selectAnswer(answer.key));
+    } else {
+      button.title = "Inspect in " + view.project;
+      button.addEventListener("click", () => inspect(view.project, answer.key));
+      appendCitations(article, answer, visible, rows);
+    }
+    list.append(article);
   }
-  if (!snapshot.answers.some(answer => answer.key === selectedKey)) {
-    selectedKey = (snapshot.answers.find(answer => answer.status === "confirmed") || snapshot.answers[0])?.key;
+  if (project.value) {
+    if (!view.answers.some(answer => answer.key === selectedKey)) {
+      selectedKey = (view.answers.find(answer => answer.status === "confirmed") || view.answers[0])?.key;
+    }
+    selectAnswer(selectedKey);
   }
-  selectAnswer(selectedKey);
+  return warnings.join(" · ");
+}
+
+function groupHeading(id) {
+  const heading = element("h3", "scope-heading");
+  const button = element("button", "outline", "Inspect");
+  button.setAttribute("aria-label", "Inspect " + id);
+  button.addEventListener("click", () => inspect(id));
+  heading.append(element("bdi", "", id), button);
+  return heading;
+}
+
+function drawWorkspace() {
+  messages.replaceChildren();
+  answers.replaceChildren();
+  let warning = "";
+  if (project.value) {
+    drawMessages(snapshot, messages);
+    warning = drawAnswers(snapshot, answers, messages);
+  } else {
+    if (!filtered()) {
+      project.replaceChildren(new Option(allWork, ""), ...snapshot.projects.map(view => new Option(view.project, view.project)));
+    }
+    for (const view of snapshot.projects) {
+      const group = element("li", "scope");
+      const rows = element("ol");
+      group.append(groupHeading(view.project), rows);
+      messages.append(group);
+      drawMessages(view, rows);
+      const list = element("section", "scope");
+      list.append(groupHeading(view.project));
+      answers.append(list);
+      if (drawAnswers(view, list, rows)) warning = "Gaps in history";
+    }
+    if (!snapshot.projects.length) {
+      messages.append(element("li", "empty", filtered()
+        ? "No visible messages for these dates." : "Choose New scenario to add a fictional conversation."));
+      answers.append(element("p", "empty", "No visible decisions."));
+    }
+  }
+  status.textContent = warning || (filtered() ? "Historical" : "Current");
+  status.className = warning ? "working" : "ready";
 }
 
 function clearView() {
@@ -346,10 +403,10 @@ function showError(error) {
 }
 
 async function recall() {
-  if (!project.value || writing) return;
+  if (project.disabled || writing) return;
   clearTimeout(poll);
   const current = ++generation;
-  const query = { project: project.value };
+  const query = project.value ? { project: project.value } : {};
   if (asOf.value) query.as_of = asOf.value;
   if (knownBy.value) query.known_by = knownBy.value;
   byId("latest").disabled = !filtered();
@@ -358,18 +415,21 @@ async function recall() {
   try {
     const result = await api("recall", query);
     if (current !== generation) return;
-    if (result.project !== project.value) throw new Error("The project changed. Please refresh.");
-    if (activeSource && !result.evidence.some(item => stamp(item) === stamp(activeSource))) {
+    const matches = project.value ? result.project === project.value
+      : result.scope === "all" && Array.isArray(result.projects);
+    if (!matches) {
+      throw new Error("The project changed. Please refresh.");
+    }
+    if (activeSource && !result.evidence?.some(item => item.project === activeSource.project && stamp(item) === stamp(activeSource))) {
       document.querySelector("dialog[open]")?.close();
       byId("announcement").textContent = "The source is no longer available at this revision.";
     }
     if (JSON.stringify(snapshot) !== JSON.stringify(result)) {
       snapshot = result;
-      drawMessages();
-      drawAnswers();
+      drawWorkspace();
     }
-    byId("add-message").disabled = result.project.startsWith("sim-");
-    if (result.pending) poll = setTimeout(recall, 500);
+    byId("add-message").disabled = !project.value || project.value.startsWith("sim-");
+    if (project.value ? result.pending : result.projects.some(view => view.pending)) poll = setTimeout(recall, 500);
   } catch (error) {
     if (current !== generation) return;
     if (activeSource) document.querySelector("dialog[open]")?.close();
@@ -383,13 +443,21 @@ function chooseProject(id) {
   if (![...project.options].some(item => item.value === id)) project.add(new Option(id, id));
   project.value = id;
   const parts = id.match(/^(.+)-([0-9a-f]{8})$/);
-  byId("project-title").textContent = parts ? title(parts[1]) : id;
-  byId("project-id").textContent = parts ? parts[2] : "";
+  byId("project-title").textContent = parts ? title(parts[1]) : id || allWork;
+  byId("project-id").textContent = id ? parts?.[2] || "" : "Read only";
+  byId("conversation-label").textContent = id ? "Conversation" : "Conversations";
+  byId("scope-note").hidden = Boolean(id);
+  byId("add-message").hidden = !id;
   project.disabled = byId("refresh").disabled = false;
-  try { localStorage.setItem(projectStorage, id); } catch { /* Storage can be disabled. */ }
   selectedKey = undefined;
-  asOf.value = knownBy.value = "";
   clearView();
+}
+
+function inspect(id, key) {
+  chooseProject(id);
+  selectedKey = key;
+  project.focus();
+  return recall();
 }
 
 function scenarioChoices(scenarios) {
@@ -412,13 +480,10 @@ function scenarioChoices(scenarios) {
 async function start() {
   byId("error").hidden = true;
   try {
-    const [{ projects }, { scenarios }] = await Promise.all([api("projects"), api("scenarios")]);
+    const { scenarios } = await api("scenarios");
     scenarioChoices(scenarios);
-    project.replaceChildren(...projects.map(id => new Option(id, id)));
-    let saved;
-    try { saved = localStorage.getItem(projectStorage); } catch { /* Use the default scenario. */ }
-    const existing = projects.includes(saved) ? saved : projects.find(id => /^lantern(-[a-f0-9]{8})?$/.test(id));
-    chooseProject(existing || (await api("demo", { scenario: "lantern" })).project);
+    project.replaceChildren(new Option(allWork, ""));
+    chooseProject("");
     byId("new-scenario").disabled = false;
     await recall();
   } catch (error) {
@@ -442,6 +507,7 @@ function latestDate() {
 }
 
 function openEditor(item) {
+  if (!project.value || snapshot?.project !== project.value || (item && item.project !== project.value)) return;
   activeSource = item;
   const editing = Boolean(item);
   byId("editor-title").textContent = editing ? "Edit message" : "Add message";
@@ -489,11 +555,15 @@ function onSubmit(id, operation) {
 onSubmit("scenario-form", async () => {
   const scenario = new FormData(byId("scenario-form")).get("scenario");
   const result = await api("demo", { scenario });
+  asOf.value = knownBy.value = "";
   chooseProject(result.project);
   return "Opened " + result.project;
 });
 
 onSubmit("message-form", async () => {
+  if (!project.value || snapshot?.project !== project.value || (activeSource && activeSource.project !== project.value)) {
+    throw new Error("Inspect the original project before editing.");
+  }
   const message = {
     project: project.value,
     source_id: activeSource?.source_id || retryCapture?.message.source_id || "m-" + crypto.randomUUID(),
@@ -517,6 +587,7 @@ onSubmit("message-form", async () => {
 });
 
 onSubmit("restrict-form", async () => {
+  if (!project.value || activeSource?.project !== project.value) throw new Error("Inspect the original project first.");
   await api("revoke", { project: project.value, source_id: activeSource.source_id });
   return "Source restricted across all dates.";
 });
@@ -538,10 +609,7 @@ byId("explain-dates").addEventListener("click", () => byId("date-help").showModa
 byId("add-message").addEventListener("click", () => openEditor());
 byId("refresh").addEventListener("click", recall);
 byId("retry").addEventListener("click", () => project.disabled ? start() : recall());
-project.addEventListener("change", () => {
-  chooseProject(project.value);
-  recall();
-});
+project.addEventListener("change", () => inspect(project.value));
 for (const input of [asOf, knownBy]) {
   input.addEventListener("change", () => {
     clearView();

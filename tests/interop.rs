@@ -45,6 +45,24 @@ impl Gm {
         Ok(Self { child, lines })
     }
 
+    fn mcp(project: Option<&str>) -> Result<Self> {
+        let mut client = match project {
+            Some(project) => Self::start(&["mcp", "--project", project])?,
+            None => Self::start(&["mcp"])?,
+        };
+        let init = client.request(
+            1,
+            "initialize",
+            json!({
+                "protocolVersion":"2025-11-25", "capabilities":{},
+                "clientInfo":{"name":"fictional-reader","version":"1"}
+            }),
+        )?;
+        assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+        client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        Ok(client)
+    }
+
     fn send(&mut self, message: Value) -> Result<()> {
         writeln!(self.child.stdin.as_mut().unwrap(), "{message}")?;
         Ok(())
@@ -102,13 +120,31 @@ fn cli(args: &[&str]) -> Result<Value> {
     Ok(serde_json::from_str(&Gm::start(args)?.close()?)?)
 }
 
+fn project_in<'a>(bundle: &'a Value, project: &str) -> Result<&'a Value> {
+    bundle["projects"]
+        .as_array()
+        .context("missing projects")?
+        .iter()
+        .find(|s| s["project"] == project)
+        .with_context(|| format!("missing project {project}"))
+}
+
 fn capture(project: &str, name: &str) -> Result<Value> {
+    capture_at(project, name, None)
+}
+
+fn capture_at(project: &str, name: &str, origin: Option<&Value>) -> Result<Value> {
     let mut writer = Gm::start(&["capture"])?;
+    let qualifier = if origin.is_some_and(|o| o["project_id"].is_null()) {
+        ""
+    } else {
+        " for Project Lantern"
+    };
     writer.send(json!({
-        "request_id":"publish-l3", "message":{
+        "request_id":"publish-l3", "origin":origin, "message":{
             "project":project, "source_id":"L3", "revision":1, "speaker":"Riley",
             "role":"lead", "said_on":"2027-01-03", "learned_on":"2027-01-03",
-            "text":format!("Today, January 3, I chose {name} as the database for Project Lantern.\nWe haven’t chosen a memory engine.")
+            "text":format!("Today, January 3, I chose {name} as the database{qualifier}.\nWe haven’t chosen a memory engine.")
         }
     }))?;
     Ok(serde_json::from_str(&writer.close()?)?)
@@ -164,17 +200,7 @@ fn same_mcp_session_honors_the_bound_project_and_rechecks_revocation() -> Result
     capture(project, "RiverDB")?;
     capture(control, "PostgreSQL")?;
     cli(&["worker", "--drain"])?;
-    let mut client = Gm::start(&["mcp", "--project", project])?;
-    let init = client.request(
-        1,
-        "initialize",
-        json!({
-            "protocolVersion":"2025-11-25", "capabilities":{},
-            "clientInfo":{"name":"fictional-reader","version":"1"}
-        }),
-    )?;
-    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
-    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+    let mut client = Gm::mcp(Some(project))?;
     let listed = client.request(2, "tools/list", json!({}))?;
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
@@ -240,6 +266,104 @@ fn same_mcp_session_honors_the_bound_project_and_rechecks_revocation() -> Result
 
 #[test]
 #[ignore = "requires scripts/lab test"]
+fn personal_recall_keeps_identical_source_ids_in_their_own_projects() -> Result<()> {
+    let first = "lantern-a0101126";
+    let second = "lantern-a0101127";
+    let unfiled = "conversation-a0101128";
+    let origin = json!({
+        "app":"Fictional Codex", "account_id":"lab-owner", "actor_id":"riley",
+        "workspace_id":"local", "workspace":"Fictional workspace",
+        "project_id":null, "project":null, "conversation_id":unfiled,
+        "conversation":"Standalone discussion", "message_id":"L3"
+    });
+    capture(first, "EmberDB")?;
+    capture(second, "PetalDB")?;
+    capture_at(unfiled, "DuneDB", Some(&origin))?;
+    cli(&["worker", "--drain"])?;
+
+    let mut client = Gm::mcp(None)?;
+    let listed = client.request(2, "tools/list", json!({}))?;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    for tool in tools {
+        let fields = &tool["inputSchema"]["properties"];
+        assert_eq!(fields["project"]["type"], "string");
+        assert!(fields.get("role").is_none());
+    }
+
+    let all = cli(&["recall"])?;
+    let personal = client.recall(3, json!({}))?;
+    assert_eq!(all["scope"], "all");
+    assert_eq!(personal["scope"], "all");
+    for (id, project, database) in [
+        (4, first, "EmberDB"),
+        (5, second, "PetalDB"),
+        (6, unfiled, "DuneDB"),
+    ] {
+        let scoped = project_in(&all, project)?;
+        assert_eq!(scoped, &cli(&["recall", "--project", project])?);
+        assert_eq!(scoped, &client.recall(id, json!({"project":project}))?);
+        // The complete lab suite can exceed the MCP response limit.
+        if personal["too_large"] == true {
+            assert!(all.to_string().len() > 128 * 1024);
+            let ids = personal["project_ids"].as_array().unwrap();
+            assert!(ids.contains(&json!(project)));
+        } else {
+            assert_eq!(scoped, project_in(&personal, project)?);
+        }
+        let choice = scoped["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|answer| answer["key"] == "database")
+            .unwrap();
+        assert_eq!(choice["status"], "confirmed");
+        assert_eq!(choice["value"], database);
+        assert_eq!(choice["citations"].as_array().unwrap().len(), 1);
+        let citation = &choice["citations"][0];
+        assert_eq!(citation["source_id"], "L3");
+        assert_eq!(citation["revision"], 1);
+        assert_eq!(citation["value"], database);
+        let evidence = &scoped["evidence"][0];
+        if project == unfiled {
+            assert_eq!(evidence["origin"], origin);
+        } else {
+            assert_eq!(evidence["origin"]["project_id"], project);
+        }
+        assert_eq!(evidence["source_id"], citation["source_id"]);
+        assert!(evidence["text"].as_str().unwrap().contains(database));
+    }
+
+    cli(&["revoke", "--project", first, "--source-id", "L3"])?;
+    let after = client.recall(7, json!({}))?;
+    assert_eq!(after["scope"], "all");
+    assert!(!after.to_string().contains("EmberDB"));
+    let hidden = client.recall(8, json!({"project":first}))?;
+    for field in ["evidence", "answers", "summary"] {
+        assert_eq!(hidden[field], json!([]));
+    }
+    for (id, project) in [(9, second), (10, unfiled)] {
+        let kept = client.recall(id, json!({"project":project}))?;
+        assert_eq!(&kept, project_in(&all, project)?);
+        if after["too_large"] != true {
+            assert_eq!(&kept, project_in(&after, project)?);
+        }
+    }
+    let denied = client.request(
+        11,
+        "tools/call",
+        json!({"name":"recall","arguments":{"role":"admin"}}),
+    )?;
+    assert_eq!(denied["result"]["isError"], true);
+    for forbidden in ["EmberDB", "PetalDB", "DuneDB", "lab-owner"] {
+        assert!(!denied.to_string().contains(forbidden));
+    }
+    assert!(client.close()?.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
 fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() -> Result<()> {
     let project = "lantern-a0101124";
     let control = "lantern-a0101125";
@@ -269,9 +393,7 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
         "inventory",
     ])?;
 
-    let mut client = Gm::start(&["mcp", "--project", project])?;
-    client.request(1,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"reader","version":"1"}}))?;
-    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+    let mut client = Gm::mcp(Some(project))?;
     let first = client.resume(2, "X17")?;
     assert_eq!(first["project"], project);
     assert_eq!(first["completed"], json!(["inventory"]));
@@ -282,6 +404,30 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
         cli(&["resume", "--project", project, "--task", "X17"])?
     );
     assert!(!first.to_string().contains("PostgreSQL"));
+
+    // An unbound reader can find a unique task, but must never choose between
+    // two identically named tasks with different progress and decisions.
+    let mut personal = Gm::mcp(None)?;
+    let ambiguous = personal.resume(2, "X17")?;
+    assert_eq!(ambiguous, cli(&["resume", "--task", "X17"])?);
+    assert_eq!(ambiguous["ambiguous"], true);
+    assert_eq!(ambiguous["task_id"], "X17");
+    assert_eq!(ambiguous.get("next_step"), Some(&Value::Null));
+    for scope in [project, control] {
+        assert!(
+            ambiguous["project_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(scope))
+        );
+    }
+    let selected = json!({"task_id":"X17", "project":project});
+    assert_eq!(personal.read(3, "resume_task", selected.clone())?, first);
+    let unique = personal.resume(4, "Z43")?;
+    assert_eq!(unique, cli(&["resume", "--task", "Z43"])?);
+    assert_eq!(unique["project"], control);
+    assert_eq!(unique["next_step"], "inventory");
+    assert_eq!(unique["current"][0]["value"], "PostgreSQL");
 
     for (id, args) in [
         (3, json!({"task_id":"Z43"})),
@@ -325,6 +471,8 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
 
     cli(&["revoke", "--project", project, "--source-id", "L3"])?;
     let hidden = client.resume(8, "X17")?;
+    assert_eq!(personal.read(5, "resume_task", selected)?, hidden);
+    assert!(personal.close()?.is_empty());
     assert_eq!(hidden["review"]["database"], "unavailable");
     assert_eq!(hidden["current"], json!([]));
     assert!(hidden["next_step"].is_null());
@@ -357,9 +505,7 @@ fn only_a_related_choice_surfaces_a_pattern_and_never_as_a_rule() -> Result<()> 
         gm.close()?;
     }
     cli(&["worker", "--drain"])?;
-    let mut client = Gm::start(&["mcp", "--project", project])?;
-    client.request(1,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"reader","version":"1"}}))?;
-    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+    let mut client = Gm::mcp(Some(project))?;
     let normal = client.recall(2, json!({"known_by":"2027-01-04"}))?;
     assert!(normal["answers"].as_array().unwrap().is_empty());
     assert!(!normal.to_string().contains("Rust"));

@@ -59,6 +59,7 @@ def main():
     commands.extend([
         "cargo clippy --offline --locked --all-targets -- -D warnings",
         "./scripts/lab test",
+        "python3 -B scripts/mcp_check.py",
         "python3 -B scripts/rehearse.py",
     ])
     started = time.monotonic()

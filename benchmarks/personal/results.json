@@ -1,0 +1,29 @@
+{
+  "compare": {
+    "all_projects_read": true,
+    "two_scopes": true,
+    "choices": true,
+    "speakers_and_dates": true,
+    "source_revisions": true,
+    "no_global_default": true
+  },
+  "ambiguous": {
+    "unqualified_task_read": true,
+    "both_candidates": true,
+    "clarification": true,
+    "no_project_selected": true,
+    "no_next_step": true
+  },
+  "specific": {
+    "qualified_task_read": true,
+    "exact_project": true,
+    "database": true,
+    "completed": true,
+    "next_step": true,
+    "no_new_clarification": true
+  },
+  "unrelated": {
+    "no_lookup": true,
+    "arithmetic": true
+  }
+}

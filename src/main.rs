@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
 use clap::{Parser, Subcommand, ValueEnum};
 use greg_memory::{
-    demo,
+    demo, handoff,
     intake::{self, Action, Session},
     mcp,
     model::{Capture, Lens},
@@ -69,10 +69,10 @@ enum Command {
     Demo { scenario: String },
     /// List available fictional projects.
     Projects,
-    /// Read visible evidence and supported conclusions in one project.
+    /// Read all personal work, optionally narrowed to one project.
     Recall {
         #[arg(long)]
-        project: String,
+        project: Option<String>,
         #[arg(long)]
         as_of: Option<NaiveDate>,
         #[arg(long)]
@@ -85,10 +85,10 @@ enum Command {
         #[arg(long)]
         source_id: String,
     },
-    /// Serve a project-bound read-only MCP tool over stdio.
+    /// Connect an agent via read-only MCP over stdio. Optionally bind one project.
     Mcp {
         #[arg(long)]
-        project: String,
+        project: Option<String>,
     },
     /// Save a fictional task dependent on one or more recall keys.
     Plan {
@@ -104,7 +104,7 @@ enum Command {
     /// Inspect completed steps and recheck the evidence before continuing.
     Resume {
         #[arg(long)]
-        project: String,
+        project: Option<String>,
         #[arg(long)]
         task: String,
     },
@@ -224,7 +224,14 @@ async fn main() -> Result<()> {
             depends,
             steps,
         } => json!(db.plan(&project, &task, &depends, &steps).await?),
-        Command::Resume { project, task } => json!(db.resume(&project, &task).await?),
+        Command::Resume { project, task } => match project {
+            Some(id) => json!(db.resume(&id, &task).await?),
+            None => match db.resume_all(&task).await?.as_slice() {
+                [] => return Err(store::LabError::NoTask.into()),
+                [one] => json!(one),
+                projects => handoff::ambiguous_task(&task, projects),
+            },
+        },
         Command::Complete {
             project,
             task,
@@ -235,12 +242,17 @@ async fn main() -> Result<()> {
             project,
             as_of,
             known_by,
-        } => json!(db.recall(&project, Lens { as_of, known_by }).await?),
+        } => {
+            db.recall_view(project.as_deref(), Lens { as_of, known_by })
+                .await?
+        }
         Command::Revoke { project, source_id } => {
             json!({"revoked":db.revoke(&project,&source_id).await?})
         }
         Command::Mcp { project } => {
-            store::valid_id(&project)?;
+            if let Some(id) = &project {
+                store::valid_id(id)?;
+            }
             return mcp::serve(db, project).await;
         }
     };

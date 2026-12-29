@@ -9,6 +9,8 @@ Start with the behavior at stake. Show what Greg should see in a fresh session a
 
 ## What is settled
 
+Greg chose Model Context Protocol (MCP) as the agent connection on December 29, 2026. One personal memory spans all permitted work by default, including conversations without a project. Project filters are optional. Apply a choice only within its stated scope even when it is discovered elsewhere. Preserve app, account, workspace, project, conversation, author, message and revision when known for future reader roles. A speaker’s role describes their authority over a claim. It grants no read access. Connecting an agent does not activate capture.
+
 Greg chose Rust and PostgreSQL on December 29, 2026. Build for local Codex on Greg’s Mac. On that date Greg deferred Claude and Gemini integration, cloud hosting and cross-device access. Leave each deferred until Greg explicitly reopens it. He wants automatic capture across conversations, traceable back to the original app, workspace, project if one exists, conversation, speaker and source revision. Check for newer decisions. The engine, model, live access and retention period remain open.
 
 Greg approved screened user prompts and final assistant replies for the original dialogue layer on December 29, 2026. Exclude credentials, internal instructions, reasoning, tool logs, attachments and anything that cannot be screened reliably. A text-only notification may omit an attachment. Check the full message before saving its text or any derived memory. Exercise this with fictional input while live capture is off.
@@ -20,7 +22,7 @@ A clear decision establishes its own authority within scope without a second con
 - **Distinguish evidence from inference.** Identify who said what, their authority, the project, date and source revision. Twenty agents repeating a recommendation still supply one original account. Keep a proposed rule provisional and scoped until Greg confirms it.
 - **Keep history intelligible.** Separate when something became true from when the system learned it. A handover changes the owner going forward. A correction fixes a mistaken earlier account. Preserve the difference and flag equally authoritative conflicts.
 - **Recheck affected work.** A plan can rely on a search that found no blockers. Retain the scope and time of that check. A new blocker should flag that plan for review. An inaccessible register leaves the answer uncertain.
-- **Protect access at use time.** Check who can see the evidence now, including through derived summaries and historical answers. Keep a project decision within its own project. Capture permission and permission to act are separate.
+- **Protect access at use time.** Check who can see the evidence now, including through derived summaries and historical answers. Finding a project choice in another project never makes it a personal default. Capture permission and permission to act are separate.
 - **Keep conversation responsive.** Let Greg continue chatting during processing. Explain what a reader sees while a revision is pending and how duplicate, concurrent or late writes affect the answer.
 - **Keep knowledge useful across agents.** A promise to migrate by Friday supports questions about owner, deadline and reason. It cannot prove completion. Preserve enough evidence for new questions without requiring every business category in advance. Show how a fresh Codex session can resume on the same Mac after an interruption.
 

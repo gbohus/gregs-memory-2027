@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -242,14 +243,40 @@ def run(*args, database=LAB):
     subprocess.run(args, cwd=ROOT, env=environment(database), check=True)
 
 
-def launch(*args):
+def launch(*args, database=LAB):
     # Keep the caller's PID, signal handling and stdio attached directly to gm.
-    env = environment()
+    env = environment(database)
     os.chdir(ROOT)
     os.execve(GM, [str(GM), *args], env)
 
 
-def main():
+def launch_mcp(args, database):
+    # Clients may connect concurrently. Never build, migrate or start a worker
+    # here. Schema version 1 also covers earlier revisions of these tables.
+    require(GM.is_file() and os.access(GM, os.X_OK),
+            "Build the memory server with ./scripts/lab gm init first.")
+    try:
+        ready = query("""
+            SELECT version = 1
+              AND to_regclass('gm.sources') IS NOT NULL
+              AND to_regclass('gm.origins') IS NOT NULL
+              AND to_regclass('gm.requests') IS NOT NULL
+              AND to_regclass('gm.locations') IS NOT NULL
+              AND to_regclass('gm.completed_steps') IS NOT NULL
+              AND (SELECT count(*) FROM information_schema.columns
+                   WHERE table_schema='gm' AND (table_name,column_name) IN (
+                       ('tasks','excluded_prompts'), ('intake_sessions','hook_mode'),
+                       ('intake_slots','conflict_since'))) = 3
+            FROM gm.schema_version
+        """, database).strip() == b"t"
+    except subprocess.CalledProcessError:
+        ready = False
+    require(ready, "Cannot verify the memory schema. Check ./scripts/lab status "
+                   "and run ./scripts/lab gm init before connecting.")
+    launch(*args, database=database)
+
+
+def main(*, mcp_database=LAB):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -259,6 +286,10 @@ def main():
     serve = commands.add_parser("serve", help="Initialize the schema and run the worker and web UI")
     serve.add_argument("--port", type=int, default=7717)
     commands.add_parser("gm", help="Build and run gm with the remaining arguments", add_help=False)
+    for name, help_text in (("mcp", "Serve prebuilt read-only MCP over standard input and output"),
+                            ("mcp-config", "Print a local Codex TOML entry without installing it")):
+        client = commands.add_parser(name, help=help_text, allow_abbrev=False)
+        client.add_argument("--project", help="Bind this reader to one project ID")
     commands.add_parser("test", help="Run all tests against a fresh disposable database")
     commands.add_parser("enable-reader", help="Set up optional read-only database views once")
     save = commands.add_parser("backup", help="Write a new private archive without overwriting")
@@ -268,8 +299,21 @@ def main():
     args = parser.parse_args(sys.argv[1:2] if passthrough else None)
     if args.action in ("start", "stop", "status"):
         return manage(args.action)
+    if args.action in ("mcp", "mcp-config"):
+        invocation = ["mcp"]
+        if args.project is not None:
+            require(re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", args.project),
+                    "Use a project ID of 1 to 96 letters, digits, dots, hyphens or underscores.")
+            invocation.append("--project=" + args.project)
+        if args.action == "mcp-config":
+            print("[mcp_servers.gregs_memory_2027_lab]")
+            print("command = " + json.dumps(str(Path(__file__).resolve()), ensure_ascii=False))
+            print("args = " + json.dumps(invocation))
+            return
     require((DATA / "postmaster.pid").is_file(), "Start the lab with ./scripts/lab start.")
     verify_server()
+    if args.action == "mcp":
+        return launch_mcp(invocation, mcp_database)
     if args.action == "backup":
         return backup(args.destination)
     if args.action == "restore-check":

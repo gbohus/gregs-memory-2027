@@ -2,6 +2,7 @@
 //! source text only in the original evidence table, never in a checkpoint.
 use super::{Cursor, Event, Part, Session, privacy};
 use crate::{
+    codex_sample::{ACCOUNT_ID, ASSISTANT_ID, USER_ID},
     model::{Capture, Message, Origin, Role},
     store::{insert_source, valid_id},
 };
@@ -229,8 +230,14 @@ impl Session<'_> {
 
     async fn add(&self, tx: &Transaction<'_>, d: &Delivery) -> Result<()> {
         let source = format!("cap-{}", Uuid::new_v4().simple());
+        let (speaker, role, actor) = match d.part {
+            Part::Prompt => ("Riley", Role::Lead, USER_ID),
+            Part::Answer => ("Assistant", Role::Agent, ASSISTANT_ID),
+        };
         let mut origin = Origin {
             app: "Codex".into(),
+            account_id: Some(ACCOUNT_ID.into()),
+            actor_id: Some(actor.into()),
             workspace_id: "fiction-studio".into(),
             workspace: "Fictional studio".into(),
             project_id: None,
@@ -245,10 +252,6 @@ impl Session<'_> {
             origin.project_id = Some("atlas".into());
             origin.project = Some("Atlas".into());
         }
-        let (speaker, role) = match d.part {
-            Part::Prompt => ("Riley", Role::Lead),
-            Part::Answer => ("Assistant", Role::Agent),
-        };
         let input = Capture {
             request_id: source.clone(),
             origin: Some(origin),

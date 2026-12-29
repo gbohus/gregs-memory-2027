@@ -56,7 +56,7 @@ impl IntoResponse for ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Read {
-    project: String,
+    project: Option<String>,
     as_of: Option<NaiveDate>,
     known_by: Option<NaiveDate>,
 }
@@ -89,9 +89,10 @@ async fn recall(State(db): State<Store>, input: Body<Read>) -> Reply {
         as_of,
         known_by,
     } = input?.0;
-    Ok(Json(json!(
-        db.recall(&project, Lens { as_of, known_by }).await?
-    )))
+    Ok(Json(
+        db.recall_view(project.as_deref(), Lens { as_of, known_by })
+            .await?,
+    ))
 }
 async fn revoke(State(db): State<Store>, input: Body<Revoke>) -> Reply {
     let Revoke { project, source_id } = input?.0;
