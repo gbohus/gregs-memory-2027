@@ -14,6 +14,8 @@ const SNAPSHOT_LIMIT: usize = 128 * 1024;
 const INSTRUCTIONS: &str = concat!(
     "Call recall before answering questions that depend on this project's decisions, changes ",
     "or unfinished work. For a specific task ID, start with resume_task. ",
+    "When returning structured task status, copy the dependency labels from review verbatim. ",
+    "A missing next step does not itself explain why work is held. ",
     "This lab uses a fictional timeline. By default use the latest visible scenario state. ",
     "Apply date filters only for historical questions. The computer's calendar is unrelated. ",
     "Skip unrelated questions. Check that the returned project matches ",
@@ -125,6 +127,7 @@ fn tools() -> Value {
             "Read a task's progress, dependency review and next step in this project. ",
             "Use the latest state in the fictional timeline, independent of the computer's date. ",
             "planned_at is a lab receipt time, separate from dates in the story. ",
+            "Use review[dependency] for the exact status. Keep the explanation separate. ",
             "Skip completed steps. If next_step is null, check whether the task is complete ",
             "or remaining work is on hold. Explain changes from the current citations. ",
             "This tool cannot perform or record work. A receipt proves only a local record."

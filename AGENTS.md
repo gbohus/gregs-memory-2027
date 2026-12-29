@@ -1,12 +1,14 @@
 # Greg’s Memory 2027
 
-Build a new personal memory service for local Codex sessions on Greg’s Mac. On December 29, 2026, Greg chose Rust and PostgreSQL. A fresh Codex session should find permitted evidence without prompting, explain what changed and continue the right work once. The memory engine, model, retrieval extensions, sensitive-content exclusions and retention period remain open.
+Build a new personal memory service for local Codex sessions on Greg’s Mac. On December 29, 2026, Greg chose Rust and PostgreSQL. A fresh Codex session should find permitted evidence without prompting, explain what changed and continue the right work once. The memory engine, model, retrieval extensions, retention period and live rollout remain open.
 
 On December 29, 2026, Greg deferred Claude and Gemini integration, cloud hosting and cross-device access. Keep each out of implementation, testing and active milestones until Greg explicitly asks to resume it. This supersedes the earlier hosting and cross-client plans. Local backup and restore are still in scope.
 
 On December 29, Greg also decided that the service should process memory in the background without interrupting the conversation. A clear decision from Greg is trusted within its stated scope without a second confirmation. Occasional acknowledgments are welcome. Keep ambiguous statements provisional. Mention an inferred preference only when Greg is already making a related decision. Never send a separate nudge. It requires Greg’s explicit approval to become a standing instruction. Repetition alone never supplies that approval.
 
 Greg wants automatic capture across all local Codex conversations, including conversations with no project. Preserve the original app, workspace or account, project when present, conversation, speaker, time, message and revision. Keep a decision’s scope separate from its place of origin. A linked quotation is one original account. Greg favors original dialogue, summaries and extracted memories. Test derived claims against the original words. The prototype uses fictional data only. These design goals do not enable live collection or access to accounts.
+
+On December 29, 2026, Greg decided the original dialogue layer may retain screened user prompts and final assistant replies. Exclude credentials, internal instructions, private reasoning, tool logs, attachments and content that cannot be screened reliably. Check the entire message before storing any part. Keep exclusions out of derived summaries and claims. Live collection stays off during testing.
 
 Greg sets outcomes and boundaries. The engineering agent owns routine choices, implementation, independent review and verification. Raise material changes in behavior, privacy, scope, cost or authority one at a time, with a recommendation. The optional lab UI is for inspecting behavior. Use code for routine testing.
 

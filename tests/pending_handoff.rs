@@ -221,3 +221,207 @@ async fn excluded_dialogue_invalidates_negative_checks_and_a_gap_holds_every_tas
     );
     Ok(())
 }
+
+fn prompt(turn: &str, text: &str) -> String {
+    let record = json!({"timestamp":"2027-01-04T10:00:00Z","type":"response_item","payload":{
+        "type":"message","id":format!("user-{turn}"),"role":"user",
+        "content":[{"type":"input_text","text":text}],
+        "internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["text"]}
+    }});
+    format!("{record}\n")
+}
+
+async fn start_tasks(db: &Store, session: &Session<'_>) -> Result<String> {
+    let baseline =
+        include_str!("fixtures/codex-lab/baseline.jsonl").replace("fiction-101", session.id);
+    let at = "2027-01-03T12:00:00Z".parse()?;
+    session
+        .apply(db, Action::Sync(baseline.as_bytes(), at))
+        .await?;
+    db.drain().await?;
+    for key in ["database", "blocker"] {
+        let plan = db
+            .plan(session.project, key, &[key.into()], &["prepare".into()])
+            .await?;
+        assert_eq!(plan.next_step.as_deref(), Some("prepare"));
+    }
+    Ok(baseline)
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn a_missing_prompt_and_partial_replay_hold_only_the_affected_project() -> Result<()> {
+    let control = "pending-other-project";
+    let db = setup(control).await?;
+    let session = Session {
+        project: "sim-missing-turn",
+        id: "fiction-missing-turn",
+        projectless: false,
+    };
+    let p = session.project;
+    let mut snapshot = start_tasks(&db, &session).await?;
+    let at = "2027-01-05T12:00:00Z".parse()?;
+    let text = "We chose Rust.";
+    let hook = json!({
+        "session_id":session.id, "turn_id":"next", "cwd":"/demo/Atlas",
+        "hook_event_name":"UserPromptSubmit", "prompt":text
+    });
+    session
+        .apply(&db, Action::Signal(&serde_json::to_vec(&hook)?, at))
+        .await?;
+    snapshot.push_str(&prompt("next", text));
+    let partial = &snapshot.as_bytes()[..snapshot.len() - 2];
+    for action in [Action::Status, Action::Sync(partial, at)] {
+        let status = session.apply(&db, action).await?;
+        assert_eq!(status.missing, 1);
+        assert_eq!(status.partial, matches!(action, Action::Sync(..)));
+        for key in ["database", "blocker"] {
+            assert_eq!(db.resume(p, key).await?.review[key], Review::Incomplete);
+            held(&db, p, key).await?;
+            assert_eq!(
+                db.resume(control, key).await?.next_step.as_deref(),
+                Some("prepare")
+            );
+        }
+    }
+    assert!(db.complete(control, "database", "prepare").await?);
+    let restored = session
+        .apply(&db, Action::Sync(snapshot.as_bytes(), at))
+        .await?;
+    assert_eq!(restored.missing, 0);
+    db.drain().await?;
+    for key in ["database", "blocker"] {
+        assert_eq!(db.resume(p, key).await?.review[key], Review::Unchanged);
+        assert!(db.complete(p, key, "prepare").await?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn new_excluded_prompts_hold_old_plans_without_leaking_or_disabling_replanning() -> Result<()>
+{
+    let control = "pending-control";
+    let db = setup(control).await?;
+    for paused in [false, true] {
+        let name = if paused { "paused" } else { "filtered" };
+        let p = format!("sim-gap-{name}");
+        let session = Session {
+            project: &p,
+            id: &format!("fiction-gap-{name}"),
+            projectless: false,
+        };
+        let mut snapshot = start_tasks(&db, &session).await?;
+        let at = "2027-01-05T12:00:00Z".parse()?;
+        let text = if paused {
+            session.apply(&db, Action::Pause).await?;
+            "We changed the database to BirchDB."
+        } else {
+            "We changed the database to BirchDB. Fake password: fixture"
+        };
+        snapshot.push_str(&prompt("private-turn", text));
+        let action = if paused {
+            Action::Resume(snapshot.as_bytes(), at)
+        } else {
+            Action::Sync(snapshot.as_bytes(), at)
+        };
+        let status = session.apply(&db, action).await?;
+        assert_eq!(status.skipped + status.filtered, 1);
+        let visible = db.recall(&p, Lens::default()).await?;
+        assert!(visible.excluded && !visible.awaiting_transcript);
+        assert!(
+            visible
+                .evidence
+                .iter()
+                .any(|e| e.message.text.contains("FernDB"))
+        );
+        assert!(!serde_json::to_string(&visible)?.contains("BirchDB"));
+        for key in ["blocker", "database"] {
+            let view = db.resume(&p, key).await?;
+            assert_eq!(view.review[key], Review::Incomplete);
+            for hidden in ["BirchDB", "private-turn", "fixture"] {
+                assert!(!serde_json::to_string(&view)?.contains(hidden));
+            }
+            held(&db, &p, key).await?;
+            assert_eq!(
+                db.resume(control, key).await?.next_step.as_deref(),
+                Some("prepare")
+            );
+        }
+        // A deliberate replacement can use the still-visible positive source.
+        // Retrying the old ID cannot replace the old coverage check.
+        let steps = ["prepare".into()];
+        assert!(
+            db.plan(&p, "new-blocker", &["blocker".into()], &steps)
+                .await
+                .is_err()
+        );
+        let choice = ["database".into()];
+        assert!(db.plan(&p, "database", &choice, &steps).await.is_err());
+        let renewed = db
+            .plan(
+                &p,
+                "reviewed",
+                &choice,
+                &["inventory".into(), "prepare".into()],
+            )
+            .await?;
+        assert_eq!(renewed.next_step.as_deref(), Some("inventory"));
+        session
+            .apply(&db, Action::Sync(snapshot.as_bytes(), at))
+            .await?;
+        assert!(db.complete(&p, "reviewed", "inventory").await?);
+        held(&db, &p, "database").await?;
+
+        // A second gap matters even when the scope already had an exclusion.
+        // Reuse the turn ID and receipt date in a different conversation.
+        let other = Session {
+            project: &p,
+            id: &format!("fiction-other-{name}"),
+            projectless: false,
+        };
+        let header = json!({"type":"session_meta","payload":{
+            "id":other.id, "thread_source":"user", "originator":"Codex Desktop", "cwd":"/demo/Atlas"
+        }});
+        let other_snapshot =
+            format!("{header}\n") + &prompt("private-turn", "Fake password: fixture");
+        other
+            .apply(&db, Action::Sync(other_snapshot.as_bytes(), at))
+            .await?;
+        let after = db.resume(&p, "reviewed").await?;
+        assert_eq!(after.completed, ["inventory"]);
+        assert_eq!(after.review["database"], Review::Incomplete);
+        held(&db, &p, "reviewed").await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn excluding_an_assistant_reply_alone_does_not_undo_a_leads_choice() -> Result<()> {
+    assert!(std::env::var("GM_DATABASE")?.starts_with("gm27_test_"));
+    let db = Store::connect().await?;
+    db.init().await?;
+    let session = Session {
+        project: "sim-gap-answer",
+        id: "fiction-gap-answer",
+        projectless: false,
+    };
+    let mut snapshot = start_tasks(&db, &session).await?;
+    let at = "2027-01-05T12:00:00Z".parse()?;
+    let reply = json!({"timestamp":"2027-01-04T10:00:00Z","type":"response_item","payload":{
+        "type":"message", "turn_id":"turn-2", "id":"late-reply", "role":"assistant",
+        "phase":"final_answer", "content":[{"type":"output_text","text":"Fake password: fixture"}]
+    }});
+    snapshot.push_str(&format!("{reply}\n"));
+    let state = session
+        .apply(&db, Action::Sync(snapshot.as_bytes(), at))
+        .await?;
+    assert_eq!(state.filtered, 1);
+    held(&db, session.project, "blocker").await?;
+    let task = db.resume(session.project, "database").await?;
+    assert_eq!(task.review["database"], Review::Unchanged);
+    assert_eq!(task.current[0].value.as_deref(), Some("FernDB"));
+    assert!(db.complete(session.project, "database", "prepare").await?);
+    Ok(())
+}

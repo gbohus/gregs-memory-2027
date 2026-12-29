@@ -51,6 +51,12 @@ With the lab running, use `python3 -B scripts/rehearse.py`. It creates two dispo
 
 ## Inspect simulated capture
 
+Greg approved retaining screened user prompts and final assistant replies. Credentials, instructions from the application, private reasoning, tool logs, attachments and anything that cannot be screened reliably stay out. Keep live capture off during testing.
+
+The recommended experiment uses `intake signal`. It records the turn and what is missing. Only the complete transcript supplies text. A session cannot switch between signal and direct hook modes. If coverage changes because a user prompt was skipped, earlier dependent plans wait for review. A skipped assistant reply alone cannot change the lead’s decision. The direct hook path remains a fictional comparison.
+
+The `follow-fixtures` command is restricted to a disposable test database and its own private fixture folder. It never takes a path from a hook. It checks for changed files every 150 ms, verifies the old prefix and waits for complete new records. Each conversation without a project retains a separate identity. To reproduce the automatic path use the [20-conversation exercise](benchmarks/follow/README.md) or run the full test suite. The [blind handoff exercise](benchmarks/handoff/README.md) checks reader behavior before and after replay.
+
 To put the small fictional Atlas example in the running lab, use the following commands. Repeating the snapshot reuses the original source IDs.
 
 ```sh
@@ -72,6 +78,8 @@ In TablePlus, open **Greg’s Memory 2027 · Read only**, choose the **browse** 
 On a new initialized checkout, `./scripts/lab enable-reader` optionally creates the local reader role and views once. Use the socket directory printed by that command as the PostgreSQL host, port `57327`, database `gm27_lab`, user `gm_reader` and no password in this socket-only lab. The server accepts no TCP connections. The optional views and grants stay out of backups so the receiving machine can create its own reader. Leave the cluster files managed by PostgreSQL.
 
 ## Run other checks
+
+Use `./scripts/check` after a first build. It runs format, JavaScript, Git whitespace, Clippy, database, process and restore checks offline. It fails if the PostgreSQL tests are skipped.
 
 - `./scripts/lab serve` initializes the schema, serves the optional workspace at `http://127.0.0.1:7717/` and runs the worker. Use Ctrl+C to stop it. `./scripts/lab gm worker` runs just the worker. A capture receipt confirms durable storage. Check pending and failed counts before relying on a decision.
 - `./scripts/lab gm mcp --project "$project"` starts a read-only MCP server over standard input and output for one lab project. It exposes `recall` and `resume_task`. A task ID identifies a plan inside that project. The dates in the fictional conversation are independent of the computer’s calendar. Point a temporary test client at the launcher with those arguments. No command here installs a client integration.

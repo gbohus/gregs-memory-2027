@@ -7,7 +7,7 @@ use greg_memory::{
     model::Lens,
     store::Store,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, env};
 use tokio_postgres::{Client, Config, NoTls};
 
@@ -22,7 +22,7 @@ const MARKERS: [&str; 7] = [
     "BirchfernDB",
 ];
 
-async fn check_rows(reader: &Client, expected: &[&str]) -> Result<()> {
+async fn check_rows(reader: &Client, markers: &[&str], expected: &[&str]) -> Result<()> {
     let tables = reader
         .query(
             "SELECT quote_ident(relname) FROM pg_class
@@ -39,7 +39,7 @@ async fn check_rows(reader: &Client, expected: &[&str]) -> Result<()> {
              WHERE EXISTS (SELECT FROM ONLY gm.{table} AS t
                  WHERE strpos(lower(to_jsonb(t)::text), lower(marker)) > 0)"
         );
-        for hit in reader.query(&sql, &[&&MARKERS[..]]).await? {
+        for hit in reader.query(&sql, &[&markers]).await? {
             found.insert(hit.try_get::<_, String>(0)?);
         }
     }
@@ -57,22 +57,34 @@ fn pair(id: &str, turn: &str, prompt: &str, reply: &str) -> [Vec<u8>; 2] {
     .map(|value| value.to_string().into_bytes())
 }
 
-fn transcript_pair(turn: &str, prompt: &str, reply: &str, at: DateTime<Utc>) -> String {
-    let user = json!({"type":"response_item", "timestamp":at, "payload":{
+fn header(id: &str) -> String {
+    let row = json!({"type":"session_meta", "payload":{"id":id,
+        "thread_source":"user", "originator":"Codex Desktop", "cwd":"/demo/Atlas"}});
+    format!("{row}\n")
+}
+
+fn transcript_prompt(turn: &str, prompt: &str, at: DateTime<Utc>) -> Value {
+    json!({"type":"response_item", "timestamp":at, "payload":{
         "type":"message", "id":format!("u-{turn}"), "role":"user",
         "content":[{"type":"input_text", "text":prompt}],
         "internal_chat_message_metadata_passthrough":{"turn_id":turn, "content_item_kinds":["text"]}
-    }});
-    let assistant = json!({"type":"response_item", "timestamp":at, "payload":{
+    }})
+}
+
+fn transcript_reply(turn: &str, reply: &str, at: DateTime<Utc>) -> Value {
+    json!({"type":"response_item", "timestamp":at, "payload":{
         "type":"message", "id":format!("a-{turn}"), "role":"assistant", "phase":"final_answer",
         "content":[{"type":"output_text", "text":reply}]
-    }});
+    }})
+}
+
+fn transcript_pair(turn: &str, prompt: &str, reply: &str, at: DateTime<Utc>) -> String {
+    let user = transcript_prompt(turn, prompt, at);
+    let assistant = transcript_reply(turn, reply, at);
     format!("{user}\n{assistant}\n")
 }
 
-#[tokio::test]
-#[ignore = "requires scripts/lab test"]
-async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay() -> Result<()> {
+async fn setup() -> Result<(Store, Client)> {
     let database = env::var("GM_DATABASE")?;
     ensure!(database.starts_with("gm27_test_"));
     let db = Store::connect().await?;
@@ -86,6 +98,13 @@ async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay()
         .connect(NoTls)
         .await?;
     tokio::spawn(connection);
+    Ok((db, reader))
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay() -> Result<()> {
+    let (db, reader) = setup().await?;
     let session = Session {
         id: "fiction-retention",
         project: "sim-retention",
@@ -98,15 +117,13 @@ async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay()
     let sensitive = format!("Fake password: {private}");
     let filtered = pair(session.id, "private", &sensitive, echo);
     let during_pause = pair(session.id, "quiet", paused, skipped);
-    let header = json!({"type":"session_meta", "payload":{"id":session.id,
-        "thread_source":"user", "originator":"Codex Desktop", "cwd":"/demo/Atlas"}});
-    let snapshot = format!("{header}\n")
+    let snapshot = header(session.id)
         + &transcript_pair("private", &sensitive, echo, at)
         + &transcript_pair("turn-1", &prompt, reply, at)
         + &transcript_pair("other", kept, "Unrelated reply.", at);
     for raw in &filtered {
         session.apply(&db, Action::Hook(raw, at)).await?;
-        check_rows(&reader, &[]).await?;
+        check_rows(&reader, &MARKERS, &[]).await?;
     }
     let sync = Action::Sync(snapshot.as_bytes(), at);
     let saved = session.apply(&db, sync).await?;
@@ -118,34 +135,34 @@ async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay()
         .iter()
         .find(|e| e.claims.iter().any(|claim| claim.value == chosen))
         .context("the accepted decision must have a stored claim")?;
-    check_rows(&reader, &[chosen, reply, kept]).await?;
+    check_rows(&reader, &MARKERS, &[chosen, reply, kept]).await?;
 
     let forgotten = session
         .apply(&db, Action::Forget(&source.message.source_id))
         .await?;
     assert_eq!((forgotten.stored, forgotten.forgotten), (2, 2));
-    check_rows(&reader, &[kept]).await?;
+    check_rows(&reader, &MARKERS, &[kept]).await?;
     db.init().await?;
     session.apply(&db, sync).await?;
-    check_rows(&reader, &[kept]).await?;
+    check_rows(&reader, &MARKERS, &[kept]).await?;
     // Retry before pausing to ensure a resume cutoff cannot mask resurrection.
     for raw in turn.iter().chain(&filtered) {
         session.apply(&db, Action::Hook(raw, at)).await?;
-        check_rows(&reader, &[kept]).await?;
+        check_rows(&reader, &MARKERS, &[kept]).await?;
     }
     session.apply(&db, Action::Pause).await?;
     for raw in &during_pause {
         session.apply(&db, Action::Hook(raw, at)).await?;
-        check_rows(&reader, &[kept]).await?;
+        check_rows(&reader, &MARKERS, &[kept]).await?;
     }
     let complete = snapshot + &transcript_pair("quiet", paused, skipped, at);
     session
         .apply(&db, Action::Resume(complete.as_bytes(), at))
         .await?;
-    check_rows(&reader, &[kept]).await?;
+    check_rows(&reader, &MARKERS, &[kept]).await?;
     for raw in &during_pause {
         session.apply(&db, Action::Hook(raw, at)).await?;
-        check_rows(&reader, &[kept]).await?;
+        check_rows(&reader, &MARKERS, &[kept]).await?;
     }
     let after = session
         .apply(&db, Action::Sync(complete.as_bytes(), at))
@@ -155,5 +172,87 @@ async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay()
         (2, 2, 2, 2)
     );
     db.drain().await?;
-    check_rows(&reader, &[kept]).await
+    check_rows(&reader, &MARKERS, &[kept]).await
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn signals_keep_text_out_of_storage_until_a_permitted_transcript_arrives() -> Result<()> {
+    let (db, reader) = setup().await?;
+    let session = Session {
+        id: "fiction-signal-retention",
+        project: "sim-signal-retention",
+        projectless: false,
+    };
+    let markers = [
+        "SilverwoodDB",
+        "Goldenbough",
+        "Frostwillow",
+        "HeathercrestDB",
+    ];
+    let [choice, echo, attachment, kept] = markers;
+    let at = "2027-01-05T12:00:00Z".parse::<DateTime<Utc>>()?;
+    let prompt = format!("I chose {choice} as the database.");
+    let reply = format!("{echo} confirms {choice}.");
+    let signals = pair(session.id, "mixed", &prompt, &reply);
+    for (raw, missing) in signals.iter().zip([1, 2]) {
+        let status = session.apply(&db, Action::Signal(raw, at)).await?;
+        assert_eq!((status.stored, status.missing), (0, missing));
+        check_rows(&reader, &markers, &[]).await?;
+    }
+    db.drain().await?;
+    let pending = db.recall(session.project, Lens::default()).await?;
+    assert!(
+        pending.awaiting_transcript && pending.evidence.is_empty() && pending.answers.is_empty()
+    );
+    check_rows(&reader, &markers, &[]).await?;
+
+    // A separate connection using the direct hook mode cannot fill this gap.
+    let other = Store::connect().await?;
+    for raw in &signals {
+        assert!(session.apply(&other, Action::Hook(raw, at)).await.is_err());
+        check_rows(&reader, &markers, &[]).await?;
+    }
+    let mut user = transcript_prompt("mixed", &prompt, at);
+    user["payload"]["content"] = json!([
+        {"type":"input_text", "text":prompt},
+        {"type":"input_image", "image_url":attachment}
+    ]);
+    user["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+        json!(["text", "image"]);
+    let assistant = transcript_reply("mixed", &reply, at);
+    let excluded = header(session.id) + &format!("{user}\n{assistant}\n");
+    let status = session
+        .apply(&db, Action::Sync(excluded.as_bytes(), at))
+        .await?;
+    assert_eq!((status.stored, status.filtered, status.missing), (0, 2, 0));
+    check_rows(&reader, &markers, &[]).await?;
+
+    let allowed = format!("I chose {kept} as the database.");
+    let [signal, _] = pair(session.id, "plain", &allowed, "");
+    let waiting = session.apply(&db, Action::Signal(&signal, at)).await?;
+    assert_eq!((waiting.stored, waiting.missing), (0, 1));
+    check_rows(&reader, &markers, &[]).await?;
+    let row = transcript_prompt("plain", &allowed, at);
+    let full = excluded + &format!("{row}\n");
+    for _ in 0..2 {
+        let status = session
+            .apply(&db, Action::Sync(full.as_bytes(), at))
+            .await?;
+        assert_eq!((status.stored, status.filtered, status.missing), (1, 2, 0));
+        db.drain().await?;
+        check_rows(&reader, &markers, &[kept]).await?;
+        let view = db.recall(session.project, Lens::default()).await?;
+        assert!(view.excluded && !view.awaiting_transcript);
+        assert_eq!(view.evidence.len(), 1);
+        assert_eq!(view.evidence[0].message.text, allowed);
+        let decision = view
+            .answers
+            .iter()
+            .find(|a| a.key == "database")
+            .context("missing database")?;
+        assert_eq!(decision.value.as_deref(), Some(kept));
+        assert_eq!(decision.citations.len(), 1);
+    }
+    Ok(())
 }

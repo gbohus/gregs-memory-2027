@@ -1,0 +1,239 @@
+//! Real follower process, disposable fixture directory and PostgreSQL database.
+//! Only the follower reads the files and runs the worker.
+use anyhow::{Context, Result, ensure};
+use greg_memory::{
+    intake::{Action, Session},
+    model::{Lens, Snapshot, Status},
+    store::{Store, valid_id},
+};
+use serde_json::json;
+use std::{
+    env, fs,
+    io::{Seek, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+
+const AT: &str = "2027-01-07T12:00:00Z";
+const ATLAS: &str = "sim-atlas";
+const CHANGE: &str = "We changed the database to JuniperDB.";
+
+struct Follower(Child);
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Follower {
+    fn start() -> Result<Self> {
+        Ok(Self(
+            Command::new(env!("CARGO_BIN_EXE_gm"))
+                .args(["follow-fixtures", "--at", AT])
+                .stdin(Stdio::null())
+                .spawn()?,
+        ))
+    }
+
+    async fn wait(
+        &mut self,
+        db: &Store,
+        project: &str,
+        count: usize,
+        gap: bool,
+    ) -> Result<Snapshot> {
+        timeout(Duration::from_secs(12), async {
+            loop {
+                ensure!(self.0.try_wait()?.is_none(), "Follower exited early");
+                let view = db.recall(project, Lens::default()).await?;
+                ensure!(
+                    view.failed == 0 && view.evidence.len() <= count,
+                    "Failed or duplicate source"
+                );
+                if view.pending == 0
+                    && view.evidence.len() == count
+                    && view.awaiting_transcript == gap
+                {
+                    return Ok(view);
+                }
+                sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("Waiting for {count} sources in {project}, gap={gap}"))?
+    }
+}
+
+struct Fixture {
+    id: String,
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let (Ok(ours), Ok(current)) = (self.file.metadata(), self.path.symlink_metadata())
+            && (ours.dev(), ours.ino()) == (current.dev(), current.ino())
+        {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Fixture {
+    fn new(dir: &Path, cwd: &str, text: &str) -> Result<Self> {
+        let id = format!("fiction-{}", Uuid::new_v4().simple());
+        let path = dir.join(format!("{id}.jsonl"));
+        let file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        let mut fixture = Self { id, path, file };
+        let header = json!({"type":"session_meta", "timestamp":"2027-01-02T08:59:00Z",
+            "payload":{"id":fixture.id,"thread_source":"user","originator":"Codex Desktop",
+                       "history_mode":"paginated","cwd":cwd}});
+        writeln!(fixture.file, "{header}")?;
+        fixture.file.write_all(prompt(1, text).as_bytes())?;
+        Ok(fixture)
+    }
+}
+
+// Deliberately reuse message and turn IDs across conversations.
+fn prompt(n: u8, text: &str) -> String {
+    let record = json!({"type":"response_item","timestamp":format!("2027-01-0{}T10:00:00Z",n+2),
+        "payload":{"type":"message","id":format!("msg-{n}"),"role":"user",
+            "content":[{"type":"input_text","text":text}],
+            "internal_chat_message_metadata_passthrough":{
+                "turn_id":format!("turn-{n}"),"content_item_kinds":["text"]}}});
+    format!("{record}\n")
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn a_fresh_follower_recovers_a_partial_change_once_and_keeps_personal_text_separate()
+-> Result<()> {
+    let database = env::var("GM_DATABASE")?;
+    valid_id(&database)?;
+    ensure!(database.starts_with("gm27_test_"));
+    let db = Store::connect().await?;
+    db.init().await?;
+    let socket = PathBuf::from(env::var_os("GM_SOCKET").context("Missing lab socket")?);
+    let home = socket
+        .parent()
+        .context("Missing lab directory")?
+        .join("rehearsals");
+    let dir = home.join(database);
+    for path in [&home, &dir] {
+        if !path.try_exists()? {
+            fs::DirBuilder::new().mode(0o700).create(path)?;
+        }
+        let info = path.symlink_metadata()?;
+        ensure!(
+            info.is_dir() && info.mode() & 0o077 == 0,
+            "Expected a private directory"
+        );
+    }
+    ensure!(
+        dir.read_dir()?.next().is_none(),
+        "A rehearsal is already active"
+    );
+
+    let mut first = Fixture::new(&dir, "/demo/Atlas", "I chose FernDB as the database.")?;
+    let mut follower = Follower::start()?;
+    let initial = follower.wait(&db, ATLAS, 1, false).await?;
+    assert_eq!(initial.evidence[0].origin.conversation_id, first.id);
+    assert_eq!(initial.evidence[0].origin.message_id, "msg-1");
+    let second = Fixture::new(&dir, "/demo/Atlas", "We chose Rust for this project.")?;
+    let mut personal = Fixture::new(&dir, "/demo/Personal", "I chose SlateDB as the database.")?;
+    let private_scope = format!("sim-{}", personal.id);
+    let private = follower.wait(&db, &private_scope, 1, false).await?;
+    let origin = &private.evidence[0].origin;
+    assert_eq!(origin.conversation_id, personal.id);
+    assert!(origin.project_id.is_none() && origin.project.is_none());
+    assert_eq!(private.answers[0].value.as_deref(), Some("SlateDB"));
+    let atlas = follower.wait(&db, ATLAS, 2, false).await?;
+    assert!(
+        atlas
+            .evidence
+            .iter()
+            .any(|e| e.origin.conversation_id == second.id)
+    );
+    assert!(!serde_json::to_string(&atlas)?.contains("SlateDB"));
+
+    // No signal warns the reader about the partial line. It must notice the append itself.
+    let change = prompt(2, CHANGE);
+    let (start, end) = change.split_at(change.find("JuniperDB").unwrap() + 4);
+    first.file.write_all(start.as_bytes())?;
+    let held = follower.wait(&db, ATLAS, 2, true).await?;
+    assert!(held.answers.is_empty() && held.summary.is_empty());
+    assert_eq!(held.evidence, atlas.evidence);
+    assert_eq!(follower.wait(&db, &private_scope, 1, false).await?, private);
+    drop(follower);
+
+    let session = Session {
+        project: ATLAS,
+        id: &first.id,
+        projectless: false,
+    };
+    let signal = json!({"hook_event_name":"UserPromptSubmit","turn_id":"turn-2",
+        "session_id":first.id,"cwd":"/demo/Atlas","prompt":CHANGE})
+    .to_string();
+    let event = Action::Signal(signal.as_bytes(), AT.parse()?);
+    session.apply(&db, event).await?;
+    first.file.write_all(end.as_bytes())?;
+    let mut restarted = Follower::start()?;
+    let recovered = restarted.wait(&db, ATLAS, 3, false).await?;
+    let decision = recovered
+        .answers
+        .iter()
+        .find(|a| a.key == "database")
+        .context("Missing decision")?;
+    assert_eq!(decision.status, Status::Confirmed);
+    assert_eq!(decision.value.as_deref(), Some("JuniperDB"));
+    assert_eq!(decision.citations.len(), 1);
+    let updated = recovered
+        .evidence
+        .iter()
+        .find(|e| e.message.text == CHANGE)
+        .context("Lost change")?;
+    assert_eq!(decision.citations[0].source_id, updated.message.source_id);
+    assert_eq!(updated.origin.conversation_id, first.id);
+    assert_eq!(updated.origin.turn_id.as_deref(), Some("turn-2"));
+    assert_eq!(updated.origin.message_id, "msg-2");
+    assert!(recovered.evidence.contains(&initial.evidence[0]));
+    let replayed = session.apply(&db, event).await?;
+    assert_eq!((replayed.stored, replayed.missing), (2, 0));
+    assert_eq!(replayed.offset as u64, first.file.metadata()?.len());
+    assert_eq!(restarted.wait(&db, ATLAS, 3, false).await?, recovered);
+    assert_eq!(
+        restarted.wait(&db, &private_scope, 1, false).await?,
+        private
+    );
+    // An invalid replacement cannot keep presenting a previously read
+    // choice as current. Another conversation must continue independently.
+    let original = fs::read(&personal.path)?;
+    personal.file.set_len(0)?;
+    personal.file.rewind()?;
+    personal.file.write_all(b"{malformed header}\n")?;
+    let invalid = restarted.wait(&db, &private_scope, 1, true).await?;
+    assert!(invalid.answers.is_empty());
+    assert_eq!(restarted.wait(&db, ATLAS, 3, false).await?, recovered);
+    personal.file.set_len(0)?;
+    personal.file.rewind()?;
+    personal.file.write_all(&original)?;
+    personal
+        .file
+        .write_all(prompt(2, "We changed the database to OceanDB.").as_bytes())?;
+    let repaired = restarted.wait(&db, &private_scope, 2, false).await?;
+    assert_eq!(repaired.answers[0].value.as_deref(), Some("OceanDB"));
+    drop((restarted, personal, second, first));
+    fs::remove_dir(dir)?;
+    Ok(())
+}

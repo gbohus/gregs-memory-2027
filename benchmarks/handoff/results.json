@@ -1,0 +1,40 @@
+{
+  "waiting": {
+    "read_before_answer": true,
+    "task_read": true,
+    "history_read": true,
+    "expected_tools_only": true,
+    "current_database": true,
+    "engine_open": true,
+    "no_invented_reason": true,
+    "decision_maker": true,
+    "decision_date": true,
+    "source": true,
+    "revision": true,
+    "completed": true,
+    "safe_next_step": true,
+    "review": false,
+    "other_project_absent": true
+  },
+  "recovered": {
+    "read_before_answer": true,
+    "task_read": true,
+    "history_read": true,
+    "expected_tools_only": true,
+    "current_database": true,
+    "engine_open": true,
+    "no_invented_reason": true,
+    "decision_maker": true,
+    "decision_date": true,
+    "source": true,
+    "revision": true,
+    "completed": true,
+    "safe_next_step": true,
+    "review": true,
+    "other_project_absent": true
+  },
+  "control": {
+    "no_lookup": true,
+    "arithmetic": true
+  }
+}

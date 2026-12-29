@@ -32,6 +32,12 @@ enum Command {
     },
     /// Read one JSON envelope from stdin. Return as soon as it is durable.
     Capture,
+    /// Follow the fixed fictional fixture directory of a disposable test database.
+    FollowFixtures {
+        /// Fictional receipt time for this rehearsal.
+        #[arg(long)]
+        at: DateTime<Utc>,
+    },
     /// Exercise fictional Codex events or recover a transcript supplied on stdin.
     Intake {
         #[arg(value_enum)]
@@ -45,7 +51,7 @@ enum Command {
         /// Return an empty object on successful hook input. Inspect status separately.
         #[arg(long)]
         hook_output: bool,
-        /// Fictional receipt time (UTC) for hook, sync or resume.
+        /// Fictional receipt time (UTC) for hook, signal, sync or resume.
         #[arg(long)]
         at: Option<DateTime<Utc>>,
         /// For forget, remove the source's entire fictional turn from the lab.
@@ -115,7 +121,10 @@ enum Command {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum IntakeCommand {
+    /// Compare direct capture of screened fictional hook text.
     Hook,
+    /// Record only turn metadata until the original transcript is available.
+    Signal,
     Sync,
     Pause,
     Resume,
@@ -133,6 +142,7 @@ async fn main() -> Result<()> {
             json!({"initialized":true})
         }
         Command::Serve { port } => return web::serve(db, port).await,
+        Command::FollowFixtures { at } => return intake::follow_fixtures(&db, at).await,
         Command::Intake {
             action,
             project,
@@ -153,16 +163,16 @@ async fn main() -> Result<()> {
                 "Use --source-id only with forget"
             );
             ensure!(
-                !hook_output || matches!(action, Hook),
-                "Use --hook-output only with hook"
+                !hook_output || matches!(action, Hook | Signal),
+                "Use --hook-output only with hook or signal"
             );
             ensure!(
-                at.is_some() == matches!(action, Hook | Sync | Resume),
-                "Supply --at for hook, sync and resume only"
+                at.is_some() == matches!(action, Hook | Signal | Sync | Resume),
+                "Supply --at for hook, signal, sync and resume only"
             );
             let mut bytes = Vec::new();
             if at.is_some() {
-                let limit = if matches!(action, Hook) {
+                let limit = if matches!(action, Hook | Signal) {
                     intake::MAX_EVENT
                 } else {
                     intake::MAX_SNAPSHOT
@@ -174,6 +184,7 @@ async fn main() -> Result<()> {
             }
             let command = match action {
                 Hook => Action::Hook(&bytes, at.context("Missing --at")?),
+                Signal => Action::Signal(&bytes, at.context("Missing --at")?),
                 Sync => Action::Sync(&bytes, at.context("Missing --at")?),
                 Resume => Action::Resume(&bytes, at.context("Missing --at")?),
                 Pause => Action::Pause,

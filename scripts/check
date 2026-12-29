@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Check the local build and rehearse a restore with fictional data only."""
+
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RESULT = re.compile(
+    r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; "
+    r"\d+ measured; (\d+) filtered out"
+)
+
+
+def lab_counts(output, required):
+    """Require actual database suites, even if a unit-only run exits successfully."""
+    missing = dict(required)
+    passed = 0
+    suite = None
+    for line in output.splitlines():
+        target = re.match(r"\s*Running tests/(\S+\.rs) ", line)
+        if target:
+            suite = target[1]
+        if not line.startswith("test result:"):
+            continue
+        summary = RESULT.match(line)
+        if not summary:
+            raise ValueError("Incomplete or unsuccessful Rust test report")
+        count, failed, ignored, filtered = map(int, summary.groups())
+        if failed or ignored or filtered:
+            raise ValueError(f"{failed} failed, {ignored} ignored, {filtered} filtered")
+        if suite in missing and count >= missing[suite]:
+            del missing[suite]
+        passed += count
+        suite = None
+    if not passed:
+        raise ValueError("No tests passed")
+    if not required or missing:
+        raise ValueError("Missing PostgreSQL test coverage")
+    return f"{passed} Rust tests passed, {len(required)} database suites, 0 skipped"
+
+
+def main():
+    os.umask(0o077)
+    env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never",
+               CARGO_TARGET_DIR=str(ROOT / "target"), PYTHONDONTWRITEBYTECODE="1")
+    env.setdefault("CARGO_HOME", str(ROOT / ".local/cargo"))
+    # Keep the same Cargo target and offline cache across checks. Cargo locks
+    # that directory, so parallel builds would only contend with each other.
+    commands = [
+        "cargo fmt --all -- --check",
+        "node --check web/app.js",
+    ]
+    if (ROOT / ".git").exists():
+        commands.extend(["git diff --check", "git diff --cached --check"])
+    commands.extend([
+        "cargo clippy --offline --locked --all-targets -- -D warnings",
+        "./scripts/lab test",
+        "python3 -B scripts/rehearse.py",
+    ])
+    started = time.monotonic()
+    for command in commands:
+        then = time.monotonic()
+        print(f"Running {command}", flush=True)
+        try:
+            # A failed assertion may print its entire input. Do not echo or log it.
+            result = subprocess.run(command.split(), cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, errors="replace")
+            if result.returncode:
+                # Keep failures actionable without exposing a failed assertion.
+                locations = re.findall(
+                    r"(?:--> |panicked at )((?:src|tests)/[\w/-]+\.rs:\d+:\d+)",
+                    result.stdout,
+                )
+                cases = re.findall(r"^test ([\w:]+) \.\.\. FAILED$", result.stdout, re.M)
+                hints = "  ".join(dict.fromkeys(locations + cases))
+                raise ValueError(f"Exit {result.returncode}  {hints}".rstrip())
+            detail = ""
+            if command == "./scripts/lab test":
+                required = {path.name: n for path in (ROOT / "tests").glob("*.rs")
+                            if (n := path.read_text().count("#[ignore"))}
+                detail = "  " + lab_counts(result.stdout, required)
+        except (OSError, ValueError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else "Cannot run this check"
+            print(f"FAIL  {time.monotonic() - then:.2f}s  {reason}", file=sys.stderr)
+            return 1
+        print(f"PASS  {time.monotonic() - then:.2f}s{detail}", flush=True)
+    print(f"Passed {len(commands)} checks in {time.monotonic() - started:.2f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

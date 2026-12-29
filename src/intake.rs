@@ -1,6 +1,7 @@
 //! Local Codex rehearsal. The operator supplies fictional hook envelopes or a
 //! complete synthetic transcript snapshot on stdin. No user files are opened.
 mod deliveries;
+mod follow;
 mod hooks;
 mod privacy;
 mod transcript;
@@ -8,6 +9,7 @@ mod transcript;
 use crate::store::{Store, valid_id};
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
+pub use follow::follow_fixtures;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
@@ -62,6 +64,10 @@ pub struct Session<'a> {
 #[derive(Clone, Copy)]
 pub enum Action<'a> {
     Hook(&'a [u8], DateTime<Utc>),
+    /// Signal a gap. The permitted message body must come from a transcript.
+    Signal(&'a [u8], DateTime<Utc>),
+    /// Reconcile a synthetic snapshot and require signal-only hooks.
+    Follow(&'a [u8], DateTime<Utc>),
     Sync(&'a [u8], DateTime<Utc>),
     Pause,
     Resume(&'a [u8], DateTime<Utc>),
@@ -71,6 +77,7 @@ pub enum Action<'a> {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    pub hook_mode: Option<String>,
     pub paused: bool,
     pub offset: usize,
     pub partial: bool,
@@ -147,7 +154,7 @@ impl Session<'_> {
         }
         // Serialize only this session. A message, exclusion and cursor commit
         // together. Failure rolls back the entire input batch.
-        let row = tx.query_opt("SELECT cursor_bytes,prefix_digest,active_turn,partial,paused,resume_after
+        let row = tx.query_opt("SELECT cursor_bytes,prefix_digest,active_turn,partial,paused,resume_after,hook_mode
             FROM gm.intake_sessions WHERE session_id=$1 AND project=$2 AND projectless=$3 FOR UPDATE",
             &[&self.id,&self.project,&self.projectless]).await?
             .ok_or_else(||anyhow::anyhow!("No matching fictional session"))?;
@@ -160,17 +167,43 @@ impl Session<'_> {
             resume_after: row.try_get(5)?,
         };
         let seen = match action {
-            Action::Sync(_, at) | Action::Resume(_, at) => Some(at.date_naive()),
+            Action::Sync(_, at) | Action::Follow(_, at) | Action::Resume(_, at) => {
+                Some(at.date_naive())
+            }
             _ => None,
         };
+        let mut hook_mode: Option<String> = row.try_get(6)?;
+        let requested = match action {
+            Action::Hook(..) => Some("hook"),
+            Action::Signal(..) | Action::Follow(..) => Some("signal"),
+            _ => None,
+        };
+        if let Some(mode) = requested {
+            if let Some(prior) = &hook_mode {
+                ensure!(prior == mode, "Use one hook mode per fictional session");
+            } else {
+                tx.execute(
+                    "UPDATE gm.intake_sessions SET hook_mode=$2 WHERE session_id=$1",
+                    &[&self.id, &mode],
+                )
+                .await?;
+                hook_mode = Some(mode.into());
+            }
+        }
         tx.batch_execute("SAVEPOINT incoming").await?;
         let outcome: Result<()> = async {
             match action {
-                Action::Hook(bytes, at) => {
-                    let event = hooks::parse(bytes, self.id, self.cwd())?;
+                Action::Hook(bytes, at) | Action::Signal(bytes, at) => {
+                    let signal = matches!(action, Action::Signal(..));
+                    let mut event = hooks::parse(bytes, self.id, self.cwd())?;
+                    if signal && let Event::Message { turn, part, .. } = event {
+                        // A text-only event cannot reveal an omitted attachment.
+                        // Record only the missing turn, even when the words look safe.
+                        event = Event::Missing { turn, part };
+                    }
                     self.apply_event(&tx, &state, event, at, false).await?;
                 }
-                Action::Sync(bytes, at) | Action::Resume(bytes, at) => {
+                Action::Sync(bytes, at) | Action::Follow(bytes, at) | Action::Resume(bytes, at) => {
                     let resuming = matches!(action, Action::Resume(..));
                     ensure!(!resuming || state.paused, "The session is not paused");
                     self.reconcile(&tx, &mut state, bytes, at).await?;
@@ -206,12 +239,22 @@ impl Session<'_> {
                 )
                 .await?;
                 tx.commit().await?;
+            } else if matches!(action, Action::Follow(..)) {
+                // Preserve a gap without preserving any bytes of the failed batch.
+                tx.batch_execute("ROLLBACK TO SAVEPOINT incoming").await?;
+                tx.execute(
+                    "UPDATE gm.intake_sessions SET partial=true,
+                        partial_since=COALESCE(partial_since,$2) WHERE session_id=$1",
+                    &[&self.id, &seen],
+                )
+                .await?;
+                tx.commit().await?;
             }
             return Err(error);
         }
         if matches!(
             action,
-            Action::Sync(..) | Action::Resume(..) | Action::Pause
+            Action::Sync(..) | Action::Follow(..) | Action::Resume(..) | Action::Pause
         ) {
             tx.execute(
                 "UPDATE gm.intake_sessions SET cursor_bytes=$2,prefix_digest=$3,
@@ -242,6 +285,7 @@ impl Session<'_> {
             )
             .await?;
         let status = Status {
+            hook_mode,
             paused: state.paused,
             partial: state.partial,
             offset: state.offset,

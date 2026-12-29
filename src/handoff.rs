@@ -72,6 +72,24 @@ async fn full_coverage(tx: &Transaction<'_>, project: &str) -> Result<bool> {
         &[&project]).await?.try_get(0)?)
 }
 
+// Paused and filtered slots survive replay. A new user prompt could change
+// a decision even when none of its words can be retained. A skipped assistant
+// reply cannot replace a lead's choice. Count within this snapshot so late
+// deliveries, restarts and fictional clocks cannot move the boundary.
+async fn excluded_prompts(tx: &Transaction<'_>, s: &Snapshot) -> Result<i64> {
+    if !s.excluded {
+        return Ok(0);
+    }
+    Ok(tx
+        .query_one(
+            "SELECT count(*) FROM gm.intake_sessions i JOIN gm.intake_slots k USING(session_id)
+             WHERE i.project=$1 AND k.part='prompt' AND k.state IN ('paused','filtered')",
+            &[&s.project],
+        )
+        .await?
+        .try_get(0)?)
+}
+
 const CHOICES: [&str; 3] = ["language", "database", "engine"];
 
 // The extractor can skip unknown sentences or retain an arbitrary reason.
@@ -190,9 +208,6 @@ async fn independent_answers(
 }
 
 fn check(answer: Option<&Answer>, basis: &Basis, s: &Snapshot, full: bool) -> Review {
-    if s.failed > 0 || s.awaiting_transcript {
-        return Review::Incomplete;
-    }
     if s.pending > 0 && answer.is_none() {
         return Review::Processing;
     }
@@ -281,20 +296,21 @@ impl Store {
             };
             dependencies.insert(key.clone(), basis);
         }
+        let excluded = excluded_prompts(&tx, &snap).await?;
         if tx
             .execute(
-                "INSERT INTO gm.tasks(project,task_id,steps,dependencies) VALUES($1,$2,$3,$4)
+                "INSERT INTO gm.tasks(project,task_id,steps,dependencies,excluded_prompts) VALUES($1,$2,$3,$4,$5)
              ON CONFLICT DO NOTHING",
-                &[&project, &task, &steps, &Json(&dependencies)],
+                &[&project, &task, &steps, &Json(&dependencies), &excluded],
             )
             .await?
             == 0
         {
             let same: bool = tx
                 .query_one(
-                    "SELECT steps=$3 AND dependencies=$4 FROM gm.tasks
+                    "SELECT steps=$3 AND dependencies=$4 AND excluded_prompts=$5 FROM gm.tasks
                   WHERE project=$1 AND task_id=$2",
-                    &[&project, &task, &steps, &Json(&dependencies)],
+                    &[&project, &task, &steps, &Json(&dependencies), &excluded],
                 )
                 .await?
                 .get(0);
@@ -393,8 +409,9 @@ async fn read_task(
     let row = tx
         .query_opt(
             "SELECT steps,dependencies,planned_at,ARRAY(
-                         SELECT step FROM gm.completed_steps WHERE project=$1 AND task_id=$2)
-                         FROM gm.tasks WHERE project=$1 AND task_id=$2",
+                 SELECT step FROM gm.completed_steps WHERE project=$1 AND task_id=$2),
+                 excluded_prompts
+             FROM gm.tasks WHERE project=$1 AND task_id=$2",
             &[&project, &task],
         )
         .await?
@@ -406,7 +423,9 @@ async fn read_task(
         steps.into_iter().partition(|s| completed_set.contains(s));
     let full = !dependencies.contains_key("blocker")
         || (!s.excluded && full_coverage(tx, project).await?);
-    let current = if s.awaiting_transcript || s.failed > 0 {
+    let new_gap = row.try_get::<_, i64>(4)? != excluded_prompts(tx, s).await?;
+    let incomplete = new_gap || s.awaiting_transcript || s.failed > 0;
+    let current = if incomplete {
         vec![]
     } else if s.pending > 0 {
         independent_answers(tx, s, &dependencies).await?
@@ -422,7 +441,11 @@ async fn read_task(
         .map(|(k, v)| {
             (
                 k.clone(),
-                check(current.iter().find(|a| a.key == *k), v, s, full),
+                if incomplete {
+                    Review::Incomplete
+                } else {
+                    check(current.iter().find(|a| a.key == *k), v, s, full)
+                },
             )
         })
         .collect();

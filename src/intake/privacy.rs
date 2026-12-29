@@ -23,28 +23,33 @@ pub(super) fn permitted(text: &str) -> bool {
                 r#"client[\s_-]?secret|credentials?)["']?\s*(?:[:=：＝]|\bis\s+\S)"#,
             ),
             r#"\b(?:auth|authorization|cookie|set-cookie|x-api-key)["']?\s*[:=]"#,
+            r"\b(?:password|passphrase|api[ _-]?key|access[ _-]?token)\s+for\s+[^\r\n]{1,64}?\s+is\s+\S",
             // "basic overview" and "basic authentication" are ordinary prose.
             // The header check above also covers short Basic credentials.
             r"(?m)^\s*bearer\s+\S+|\bbearer\s+(?:[a-z0-9._~+/=-]{16,}|[a-z]*[0-9._~+/=-]\S+)",
             r"\bbasic\s+(?:[a-z0-9+/]{8,}=|[a-z0-9+/]{16,})",
             r"-----\s*begin [a-z0-9 -]*private key",
-            r#"\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@"#,
+            r#"\b[a-z][a-z0-9+.-]*://[^\s/@:]*:[^\s/@]+@"#,
             r"\b(?:sk-|gh[pousr]_|github_pat_|xox[abprs]-)[a-z0-9_-]{8,}",
             // Pasted internal wrappers can also appear inside visible text.
             r"(?m)^\s*#+\s*agents\.md\s+instructions\b|<\|(?:channel|start|assistant)\|>",
             concat!(
                 r"<\s*/?\s*(?:environment[_-]context|app[_-]context|developer(?:[_-]instructions)?|",
-                r"instructions|system|reasoning|analysis|think|tool(?:[_-](?:call|output|result))?|",
+                r"(?:skills|permissions)[ _-]instructions|turn[_-]aborted|system[_-]reminder|",
+                r"instructions|system|reasoning|analysis|think|tool(?:[_-](?:call|output|results?))?|",
+                r"function[_-]results?|",
                 r"function[_-]call(?:[_-]output)?|response[_-]annotations|user[_-]instructions|",
                 r"model[_-]editable[_-]context)\b",
             ),
             concat!(
-                r#""(?:type|role)"\s*:\s*"(?:reasoning|system|developer|tool|tool_call|tool_result|"#,
-                r#"function_call(?:_output)?|input_(?:image|file)|attachment)""#,
+                r#"["'](?:type|role)["']\s*:\s*["'](?:reasoning|system|developer|tool|tool_output|tool_result|"#,
+                r#"(?:(?:custom_)?tool|function)_call(?:_output)?|input_(?:image|file)|attachment)["']"#,
             ),
+            // Typical pasted logs, including Markdown block quotes.
+            r"(?m)^\s*(?:>\s*)*(?:tool[ _-](?:output|result|log)|chunk id|function_call_output)\s*:",
             // Binary content, image placeholders and attachment references.
             r"data:\s*(?:image/|[^,\s]*;base64,)|-----begin attachment",
-            r"\B[\[<]\s*/?\s*(?:attachments?|file|image|imagedisplayed|input_image|input_file)\b",
+            r"\B[\[<]\s*/?\s*(?:attachments?|attached_file|file|image|imagedisplayed|input_image|input_file)\b",
             r"!\[[^\]\n]*\]\(|\b(?:project-file|library-file|attachment):\s*\S",
         ])
         .case_insensitive(true)
@@ -69,6 +74,11 @@ mod tests {
             "How does bearer authentication work?",
             "Please give a basic overview of how to read AGENTS.md.",
             "Can a Vec<File> cross threads?",
+            "How do I filter a tool log without losing a decision?",
+            "fn describe_output() -> String { format!(\"result: {}\", 12) }",
+            "fn parse_roles(role: &str) -> bool { role == \"tool\" }",
+            "The tool output looks good. Can we continue?",
+            "Please review my account password reset flow.",
             "let keys: Vec<String> = vec![];\r\n\t// résumé 👩🏽‍💻",
             "오늘도 고마워요! 🏳️‍🌈",
         ] {
@@ -118,6 +128,34 @@ mod tests {
             "![excerpt](library-file:example)",
         ] {
             assert!(!permitted(text));
+        }
+    }
+
+    #[test]
+    fn screens_pasted_internal_messages_logs_and_credentials_in_visible_dialogue() {
+        for fragment in [
+            "<permissions instructions>Example only",
+            "<skills_instructions>Example only",
+            "<system-reminder>Example only",
+            "<turn_aborted>Interrupted",
+            "<tool_output>example",
+            "<function_results>example",
+            r#"{"type":"tool_output","text":"example"}"#,
+            r#"{'role': 'tool', 'content': 'example'}"#,
+            r#"{"type":"custom_tool_call_output","text":"example"}"#,
+            "> Tool result: example",
+            "> Chunk ID: example\nWall time: 1.2 seconds\nOutput: marker",
+            "Password for my database is fictional",
+            "DB_PASSWORD = 'fictional'",
+            "client_secret = 'fictional'",
+            "postgresql://:fictional@db.invalid",
+            "DATABASE_PASSWORD: example",
+            "[attached_file: exhibit]",
+        ] {
+            assert!(
+                !permitted(&format!("We chose Rust.\n{fragment}\nReady.")),
+                "{fragment}"
+            );
         }
     }
 

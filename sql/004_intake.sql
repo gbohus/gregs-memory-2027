@@ -13,6 +13,10 @@ CREATE TABLE IF NOT EXISTS gm.intake_sessions (
     CHECK ((cursor_bytes = 0) = (prefix_digest IS NULL))
 );
 CREATE INDEX IF NOT EXISTS intake_project ON gm.intake_sessions(project);
+-- A signal-only rehearsal must never fall back to a text-bearing hook.
+-- Existing labs may already have sessions from the first intake exercise.
+ALTER TABLE gm.intake_sessions ADD COLUMN IF NOT EXISTS hook_mode text
+    CHECK (hook_mode IN ('hook','signal'));
 
 -- One prompt or final reply per turn. A transcript can fill in the native
 -- ID missing from a hook. Tombstones have no text and survive late retries.

@@ -5,6 +5,7 @@ use crate::store::valid_id;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, de::IgnoredAny};
+use std::collections::BTreeMap;
 
 // Named fields let serde reject duplicate identity, role and turn keys. Ignore
 // unneeded payload fields instead of using a tool result or event copy as text.
@@ -31,6 +32,8 @@ struct Payload {
     phase: Option<String>,
     content: Option<Content>,
     internal_chat_message_metadata_passthrough: Option<Metadata>,
+    #[serde(flatten)]
+    other: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +44,7 @@ enum Content {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Piece {
     #[serde(rename = "type")]
     kind: Option<String>,
@@ -51,6 +55,8 @@ struct Piece {
 struct Metadata {
     turn_id: Option<String>,
     content_item_kinds: Option<Vec<String>>,
+    #[serde(flatten)]
+    other: BTreeMap<String, IgnoredAny>,
 }
 
 fn wrapper(part: &Piece) -> bool {
@@ -142,7 +148,9 @@ pub(super) fn parse(
     let metadata_turn = meta.and_then(|m| m.turn_id.as_deref());
     let (turn, part, expected, plain) = match (p.role.as_deref(), p.phase.as_deref()) {
         (Some("user"), None) => {
-            if parts.iter().any(wrapper) {
+            // Untagged context belongs to the application. A tagged user
+            // message containing that context needs a lasting exclusion.
+            if metadata_turn.is_none() && parts.iter().any(wrapper) {
                 return Ok(Event::Ignore);
             }
             let turn = metadata_turn.context("Missing user turn")?;
@@ -180,21 +188,25 @@ pub(super) fn parse(
     } else if active_turn.as_ref() == Some(&turn) {
         *active_turn = None;
     }
-    // A hook can contain only the text portion of an attachment turn.
-    // Explicitly excluded content must stay excluded if a hook arrives later.
-    if parts
-        .iter()
-        .any(|piece| piece.kind.as_deref().is_some_and(|k| k != expected))
-        || meta
-            .and_then(|m| m.content_item_kinds.as_ref())
-            .is_some_and(|kinds| kinds.iter().any(|k| k != "text"))
+    // An unsupported original cannot be filled by a later text-only hook.
+    // Unknown message fields may carry attachments outside the text array.
+    // Keep true gaps (missing or blank text) distinct so recovery can retry.
+    if matches!(p.content, Some(Content::Unsupported(_)))
+        || !p.other.is_empty()
+        || meta.is_some_and(|m| {
+            !m.other.is_empty()
+                || m.content_item_kinds
+                    .as_ref()
+                    .is_some_and(|k| k != &["text"])
+        })
+        || parts.len() > 1
+        || parts
+            .iter()
+            .any(|piece| !plain || piece.kind.as_deref() != Some(expected) || wrapper(piece))
     {
         return Ok(Event::Excluded { turn, part });
     }
-    let text = match parts {
-        [body] if plain && body.kind.as_deref() == Some(expected) => body.text.as_deref(),
-        _ => None,
-    };
+    let text = parts.first().and_then(|body| body.text.as_deref());
     let Some(text) = text.filter(|s| !s.trim().is_empty()) else {
         return Ok(Event::Missing { turn, part });
     };
@@ -305,6 +317,7 @@ mod tests {
         let mut active = Some("keep".into());
         let mut user = record(1);
         user["payload"]["content"][0]["text"] = json!("<environment_context>fixture");
+        user["payload"]["internal_chat_message_metadata_passthrough"] = Value::Null;
         let mut meta = record(3);
         meta["payload"]["is_meta"] = json!(true);
         let mut progress = record(2);
@@ -323,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_content_is_a_gap_and_never_a_partial_quote() -> Result<()> {
+    fn empty_content_is_a_gap_but_malformed_originals_are_excluded() -> Result<()> {
         let mut multipart = record(1);
         multipart["payload"]["content"]
             .as_array_mut()
@@ -354,11 +367,60 @@ mod tests {
             "phase":"final_answer","turn_id":"t","content":[{"type":"output_text","text":"a","text":"b"}]}}"#;
         assert_eq!(
             parse(duplicate, SESSION, CWD, false, &mut None)?,
-            Event::Missing {
+            Event::Excluded {
                 turn: "t".into(),
                 part: Part::Answer
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_or_malformed_originals_cannot_be_filled_by_later_text_only_hooks() -> Result<()> {
+        for (idx, part, kind) in [
+            (1, Part::Prompt, "input_text"),
+            (2, Part::Answer, "output_text"),
+        ] {
+            let text = json!({"type":kind,"text":"We chose Rust."});
+            for parts in [
+                json!([text, null]),
+                json!([text, {"type":kind,"text":"password: fictional"}]),
+                json!([text, {"image_url":"fictional"}]),
+                json!([{"type":kind, "text":"We chose Rust.", "input_file":"fictional"}]),
+                json!([{"type":"input_image","image_url":"fictional"}]),
+                json!([{"type":kind, "text":"We chose Rust.\n<environment_context>demo"}]),
+                json!({"attachments":["fictional"]}),
+            ] {
+                let mut row = record(idx);
+                row["payload"]["content"] = parts.clone();
+                let mut active = Some("turn-1".into());
+                assert_eq!(
+                    next(&row, &mut active)?,
+                    Event::Excluded {
+                        turn: "turn-1".into(),
+                        part
+                    },
+                    "{parts}"
+                );
+                assert_eq!(active.is_some(), part == Part::Prompt);
+            }
+            for where_in_message in ["payload", "metadata"] {
+                let mut row = record(idx);
+                let fields = if where_in_message == "payload" {
+                    &mut row["payload"]
+                } else {
+                    &mut row["payload"]["internal_chat_message_metadata_passthrough"]
+                };
+                fields["attachments"] = json!(["fictional"]);
+                assert_eq!(
+                    next(&row, &mut Some("turn-1".into()))?,
+                    Event::Excluded {
+                        turn: "turn-1".into(),
+                        part
+                    }
+                );
+            }
+        }
         Ok(())
     }
 

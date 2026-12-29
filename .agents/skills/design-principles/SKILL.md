@@ -9,7 +9,9 @@ Start with the behavior at stake. Show what Greg should see in a fresh session a
 
 ## What is settled
 
-Greg chose Rust and PostgreSQL on December 29, 2026. Build for local Codex on Greg’s Mac. On that date Greg deferred Claude and Gemini integration, cloud hosting and cross-device access. Leave each deferred until Greg explicitly reopens it. He wants automatic capture across conversations, traceable back to the original app, workspace, project if one exists, conversation, speaker and source revision. Check for newer decisions. The engine, model, live access and retention policy remain open.
+Greg chose Rust and PostgreSQL on December 29, 2026. Build for local Codex on Greg’s Mac. On that date Greg deferred Claude and Gemini integration, cloud hosting and cross-device access. Leave each deferred until Greg explicitly reopens it. He wants automatic capture across conversations, traceable back to the original app, workspace, project if one exists, conversation, speaker and source revision. Check for newer decisions. The engine, model, live access and retention period remain open.
+
+Greg approved screened user prompts and final assistant replies for the original dialogue layer on December 29, 2026. Exclude credentials, internal instructions, reasoning, tool logs, attachments and anything that cannot be screened reliably. A text-only notification may omit an attachment. Check the full message before saving its text or any derived memory. Exercise this with fictional input while live capture is off.
 
 A clear decision establishes its own authority within scope without a second confirmation. Keep memory in the background. Mention inferred preferences only during a related choice. Repetition alone never establishes a standing instruction. Test corrections against original words, including the case where a summary gets the intent wrong.
 
