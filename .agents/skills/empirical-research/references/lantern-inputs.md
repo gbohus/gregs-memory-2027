@@ -12,4 +12,4 @@ I recommend Cedar.
 
 ## L3 · January 3, 10:00 · Project lead
 
-We’ll use PostgreSQL for Project Lantern. We haven’t chosen a memory engine.
+Today, January 3, I chose PostgreSQL as the database for Project Lantern. We haven’t chosen a memory engine.
