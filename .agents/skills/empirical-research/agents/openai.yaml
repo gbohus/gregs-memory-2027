@@ -1,0 +1,4 @@
+interface:
+  display_name: "Empirical Research"
+  short_description: "Test a memory design against a fair baseline"
+  default_prompt: "Use $empirical-research to compare PostgreSQL search with explicit links between decisions and plans using fictional evidence."

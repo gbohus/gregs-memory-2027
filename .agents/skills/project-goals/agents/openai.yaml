@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Goals"
+  short_description: "Turn memory goals into measurable acceptance criteria"
+  default_prompt: "Use $project-goals to define success for a handoff between two agents after a decision changes."

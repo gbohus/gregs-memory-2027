@@ -1,0 +1,4 @@
+interface:
+  display_name: "Design Principles"
+  short_description: "Review memory architecture against project decisions"
+  default_prompt: "Use $design-principles to review a proposed capture flow against our decisions and explain where it could give a wrong answer."
