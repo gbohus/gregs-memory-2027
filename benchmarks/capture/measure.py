@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Compare PostgreSQL notifications against the worker's regular timeout.
+"""Historical comparison of PostgreSQL notifications and the worker timeout.
 
-    python3 benchmarks/capture/measure.py
+    Use commit 2265d47 for the original direct hook behavior.
 
 Builds use a temporary snapshot and each round uses a new lab scratch database.
 Only numeric results go to stdout. Progress and version information go to stderr.
@@ -32,9 +32,32 @@ TEXT = "I chose FernDB as the database."
 WARMUP = 2
 POLL = 0.075
 NOTIFY = b'tx.batch_execute("NOTIFY gm_pending").await?;'
+ARCHIVED_INPUT = "790bf20a413ca09ec8c085b650894324a434295d6cf1f09440b589415457a790"
 
 
-def builds(directory):
+def archived_inputs():
+    """Refuse a different capture contract before touching the lab."""
+    inputs = ["Cargo.toml", "Cargo.lock", "tests/fixtures/codex-lab/baseline.jsonl",
+              "web/app.js", "web/index.html", "web/style.css"]
+    files = [ROOT / name for name in inputs]
+    files.extend(ROOT.glob("src/**/*.rs"))
+    files.extend(ROOT.glob("sql/*.sql"))
+    digest = hashlib.sha256()
+    snapshot = {}
+    for path in sorted(files):
+        relative = path.relative_to(ROOT)
+        data = path.read_bytes()
+        digest.update(str(relative).encode() + b"\0" + hashlib.sha256(data).digest())
+        snapshot[relative] = data
+    if digest.hexdigest() != ARCHIVED_INPUT:
+        raise SystemExit("Archived benchmark. Direct hook text was measured at commit 2265d47. "
+                         "Current hooks signal metadata only. See benchmarks/capture/README.md "
+                         "or run benchmarks/follow/measure.py for the transcript path.")
+    print("Input SHA-256", digest.hexdigest(), file=sys.stderr)
+    return snapshot
+
+
+def builds(directory, snapshot):
     """Build twice from one input snapshot, with only the notification removed."""
     project = directory / "build"
     env = LAB["environment"]()
@@ -43,21 +66,10 @@ def builds(directory):
         for folder in (cache / kind).glob("index.crates.io-*"):
             shutil.copytree(folder, directory / "cargo/registry" / kind / folder.name)
     env.update(CARGO_HOME=str(directory / "cargo"), CARGO_TARGET_DIR=str(directory / "target"))
-
-    inputs = ["Cargo.toml", "Cargo.lock", "tests/fixtures/codex-lab/baseline.jsonl",
-              "web/app.js", "web/index.html", "web/style.css"]
-    files = [ROOT / name for name in inputs]
-    files.extend(ROOT.glob("src/**/*.rs"))
-    files.extend(ROOT.glob("sql/*.sql"))
-    digest = hashlib.sha256()
-    for path in sorted(files):
-        relative = path.relative_to(ROOT)
-        data = path.read_bytes()
-        digest.update(str(relative).encode() + b"\0" + hashlib.sha256(data).digest())
+    for relative, data in snapshot.items():
         target = project / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    print("Input SHA-256", digest.hexdigest(), file=sys.stderr)
     store = project / "src/store.rs"
     original = store.read_bytes()
     require(original.count(NOTIFY) == 1, "Expected exactly one notification statement.")
@@ -194,6 +206,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke", action="store_true", help="Run one small round per build")
     args = parser.parse_args()
+    snapshot = archived_inputs()
     LAB["verify_server"]()
     print(platform.system(), platform.machine(), "Python", platform.python_version(),
           "PostgreSQL", LAB["query"]("SHOW server_version").decode().strip(),
@@ -203,7 +216,7 @@ def main():
     results = {"warmup_pairs": WARMUP, "live_warmups": 1, "reader_sleep_ms": POLL * 1000,
                "poll": [], "notify": [], "summary_ms": {}}
     with tempfile.TemporaryDirectory(prefix="gm27-wakeup-") as temp:
-        binaries = builds(Path(temp))
+        binaries = builds(Path(temp), snapshot)
         for index, arm in enumerate(order, 1):
             print(f"Round {index} of {len(order)} ({arm})", file=sys.stderr, flush=True)
             with LAB["scratch_database"]() as database:

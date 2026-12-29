@@ -35,7 +35,29 @@ def record(**fields):
     return (json.dumps(fields, ensure_ascii=False) + "\n").encode()
 
 
-def check_task(database, review, choice=None):
+def stored_turn(database, forgotten):
+    """Inspect the original prompt and final reply outside the ordinary reader."""
+    require(database.startswith("gm27_test_"), "Expected a disposable database.")
+    rows = LAB["query"](f"""
+        SELECT json_build_array(i.state, o.forgotten_at IS NOT NULL, o.revoked_at IS NOT NULL,
+                                json_build_object('source', s, 'speaker', o.speaker,
+                                                  'role', o.role, 'origin', l.location))
+        FROM gm.intake_slots i
+        JOIN gm.sources s ON s.source_id=i.source_id AND s.project='{PROJECT}'
+        JOIN gm.origins o ON (o.project,o.source_id)=(s.project,s.source_id)
+        JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id)
+                            AND l.revision IS NULL
+        WHERE i.session_id='{SESSION}' AND i.turn_id='turn-1'
+        ORDER BY s.source_id, s.revision
+    """, database)
+    items = list(map(json.loads, rows.splitlines()))
+    state = "forgotten" if forgotten else "stored"
+    require(len(items) == 2 and all(row[:3] == [state, forgotten, False] for row in items),
+            "A turn was erased, revoked or only partly marked forgotten.")
+    return [row[3] for row in items]
+
+
+def check_task(database, review, choice=None, hidden=()):
     """Start a new scripted MCP reader for each check. No AI client is required."""
     frames = (
         record(jsonrpc="2.0", id=1, method="initialize", params={
@@ -45,8 +67,19 @@ def check_task(database, review, choice=None):
         + record(jsonrpc="2.0", id=2, method="tools/call",
                  params={"name": "resume_task", "arguments": {"task_id": "T17"}})
     )
+    selectors = [{"query": "Cedar"}] + [{"source_id": s} for s in hidden] if hidden else []
+    for index, selector in enumerate(selectors, start=3):
+        frames += record(jsonrpc="2.0", id=index, method="tools/call",
+                         params={"name": "recall", "arguments": selector})
     raw = invoke(database, "mcp", "--project", PROJECT, payload=frames)
-    init, response = map(json.loads, raw.splitlines())
+    init, response, *reads = map(json.loads, raw.splitlines())
+    if hidden:
+        require(len(reads) == len(selectors)
+                and all(not r["result"]["isError"] and
+                        json.loads(r["result"]["content"][0]["text"])["evidence"] == []
+                        for r in reads)
+                and b"Cedar" not in raw and all(source.encode() not in raw for source in hidden),
+                "Forgotten dialogue returned through search, citation lookup or handoff.")
     require(init["id"] == 1 and response["id"] == 2 and not response["result"]["isError"],
             "The fresh reader could not load T17.")
     task = json.loads(response["result"]["content"][0]["text"])
@@ -71,6 +104,39 @@ def check_task(database, review, choice=None):
           f"{expected_step or 'hold schema work'}")
 
 
+def verify_preservation(database):
+    """The database itself must retain an original, a link and its audit trail after restore."""
+    require(database.startswith("gm27_test_"), "Expected a disposable database.")
+    # This runs only in a restored fictional copy, inside a rolled-back transaction.
+    # A foreign key alone cannot protect a leaf record or an in-place rewrite.
+    LAB["query"]("""
+        BEGIN;
+        DO $check$
+        BEGIN
+            IF NOT EXISTS (SELECT FROM gm.claim_links)
+               OR NOT EXISTS (SELECT FROM gm.memory_events) THEN
+                RAISE EXCEPTION 'Expected a replacement and a visibility event';
+            END IF;
+            BEGIN
+                UPDATE gm.sources SET body='Overwritten' WHERE project='sim-atlas';
+                RAISE EXCEPTION 'An accepted original could be rewritten';
+            EXCEPTION WHEN check_violation THEN NULL;
+            END;
+            BEGIN
+                DELETE FROM gm.claim_links;
+                RAISE EXCEPTION 'A replacement link could be removed';
+            EXCEPTION WHEN check_violation THEN NULL;
+            END;
+            BEGIN
+                TRUNCATE gm.memory_events;
+                RAISE EXCEPTION 'Visibility history could be erased';
+            EXCEPTION WHEN check_violation THEN NULL;
+            END;
+        END $check$;
+        ROLLBACK;
+    """, database)
+
+
 def run(first, restored):
     original = (LAB["ROOT"] / "tests/fixtures/codex-lab/baseline.jsonl").read_bytes()
     change = record(timestamp=SENT, type="response_item", payload={
@@ -86,10 +152,13 @@ def run(first, restored):
     gm(first, "complete", *TASK, "--step", "inventory")
     check_task(first, "unchanged", "FernDB")
 
-    # Remove the unrelated suggestion and reply before backing up.
-    rows = gm(first, "recall", "--project", PROJECT)["evidence"]
-    source = next(r["source_id"] for r in rows if r["origin"]["message_id"] == "msg_u01")
-    intake(first, "forget", "--source-id", source)
+    # Hiding a turn must preserve both originals with their source addresses.
+    saved = stored_turn(first, forgotten=False)
+    sources = {r["origin"]["message_id"]: r["source"]["source_id"] for r in saved}
+    require(set(sources) == {"msg_u01", "msg_a01"} and
+            all("Cedar" in r["source"]["body"] for r in saved), "Missing original dialogue.")
+    intake(first, "forget", "--source-id", sources["msg_u01"])
+    require(stored_turn(first, forgotten=True) == saved, "Forgetting modified an original.")
     interrupt = record(hook_event_name="Interrupt", session_id=SESSION,
                        turn_id="turn-3", cwd="/demo/Atlas")
     intake(first, "hook", "--at", SENT, "--hook-output", payload=interrupt)
@@ -104,11 +173,12 @@ def run(first, restored):
         LAB["pg"]("pg_restore", "-w", "--exit-on-error", "-d", restored,
                   database=restored, stdin=archive)
     before = LAB["fingerprint"](first)
-    require(before == LAB["fingerprint"](restored), "Restored data differs.")
+    require(before == LAB["fingerprint"](restored) and
+            LAB["sequence_state"](first) == LAB["sequence_state"](restored), "Restored data differs.")
     print(f"Restored {len(before)} matching relations with a partial message.")
     gm(restored, "init")
     require(intake(restored, "status") == state, "Restart changed the cursor or exclusions.")
-    check_task(restored, "incomplete")
+    check_task(restored, "incomplete", hidden=sources.values())
     for _ in range(2):
         receipt = intake(restored, "sync", "--at", RECEIVED, payload=transcript)
         require(receipt["stored"] == 2 and receipt["forgotten"] == 2 and not receipt["partial"],
@@ -118,9 +188,12 @@ def run(first, restored):
             "Expected one pending message and no settled answer after two deliveries.")
     check_task(restored, "processing")
     require(gm(restored, "worker", "--drain")["processed"] == 1, "Expected one recovered source.")
-    check_task(restored, "changed", "JuniperDB")
+    require(stored_turn(restored, forgotten=True) == saved,
+            "Restore or replay modified a forgotten original.")
+    check_task(restored, "changed", "JuniperDB", hidden=sources.values())
     recall = gm(restored, "recall", "--project", PROJECT)
-    require("Cedar" not in json.dumps(recall) and len(recall["evidence"]) == 2,
+    require(gm(restored, "recall")["projects"] == [recall] and
+            "Cedar" not in json.dumps(recall) and len(recall["evidence"]) == 2,
             "A forgotten conversation returned.")
     historical = gm(restored, "recall", "--project", PROJECT, "--known-by", SENT[:10])
     require("Cedar" not in json.dumps(historical) and "JuniperDB" not in json.dumps(historical)
@@ -128,6 +201,7 @@ def run(first, restored):
                     for a in historical["answers"]), "Historical recall exposed hidden evidence.")
     require(not gm(restored, "complete", *TASK, "--step", "inventory")["recorded"],
             "Completed work was repeated.")
+    verify_preservation(restored)
 
 
 if __name__ == "__main__":
@@ -136,5 +210,5 @@ if __name__ == "__main__":
     LAB["run"]("cargo", "build", "--locked")
     with LAB["scratch_database"]() as first, LAB["scratch_database"]() as restored:
         run(first, restored)
-    print("One change recovered after two deliveries. Forgotten text stayed out of both views.")
+    print("One change recovered after two deliveries. Both forgotten originals survived outside ordinary recall.")
     print("Passed. Both temporary databases were removed.")

@@ -1,8 +1,76 @@
 //! A deterministic projection of the permitted evidence for one project.
 //! The caller supplies only the latest visible revision per source. No answers are cached.
-use crate::model::{Answer, Citation, Claim, Evidence, Kind, Lens, Message, Role, Status};
+use crate::model::{
+    Answer, Citation, Claim, ClaimLink, Evidence, Kind, Lens, LinkReason, Message, Role, SourceRef,
+    Status,
+};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
+
+// A visible source can still explain a past decision after losing authority.
+// Apply these limits to candidate answers, never to the historical citations
+// supporting a later independent decision.
+#[derive(Default)]
+pub(crate) struct Endings(BTreeMap<String, Vec<(NaiveDate, Limit)>>);
+
+pub(crate) enum Limit {
+    Change,
+    ReopenedBy(String),
+    Corrected(String),
+    MissingOriginal(String),
+}
+
+impl Endings {
+    pub(crate) fn add(&mut self, key: String, day: NaiveDate, kind: Limit) {
+        self.0.entry(key).or_default().push((day, kind));
+    }
+
+    fn effective(
+        &self,
+        key: &str,
+        date: Option<NaiveDate>,
+    ) -> impl Iterator<Item = (NaiveDate, &Limit)> {
+        self.0
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(move |(day, _)| date.is_none_or(|d| *day <= d))
+            .map(|(day, kind)| (*day, kind))
+    }
+
+    fn ended(&self, f: &Fact, date: Option<NaiveDate>) -> bool {
+        self.effective(&f.claim.key, date)
+            .any(|(day, scope)| match scope {
+                Limit::Change => f.date < day,
+                Limit::ReopenedBy(speaker) => {
+                    f.date < day
+                        && f.status == Status::Confirmed
+                        && f.message.role == Role::Lead
+                        && f.message.speaker == *speaker
+                }
+                Limit::Corrected(source) => f.message.source_id == *source,
+                Limit::MissingOriginal(_) => false,
+            })
+    }
+
+    fn missing_original(&self, f: &Fact) -> bool {
+        self.effective(&f.claim.key, None).any(
+            |(_, entry)| matches!(entry, Limit::MissingOriginal(id) if f.message.source_id == *id),
+        )
+    }
+
+    fn can_commit(&self, owners: &[Fact], f: &Fact) -> bool {
+        match answer(owners, Some(f.date), self) {
+            Some(a) => {
+                a.status == Status::Confirmed && a.value.as_ref() == Some(&f.message.speaker)
+            }
+            None => self
+                .effective("migration.owner", Some(f.date))
+                .next()
+                .is_none(),
+        }
+    }
+}
 
 struct Fact<'a> {
     message: &'a Message,
@@ -93,7 +161,11 @@ fn antecedent(history: &[Fact], message: &Message) -> Option<usize> {
     latest.map(|(index, _)| index)
 }
 
-fn history<'a>(mut claims: Vec<(&'a Message, &'a Claim)>, owners: &[Fact]) -> Vec<Fact<'a>> {
+fn history<'a>(
+    mut claims: Vec<(&'a Message, &'a Claim)>,
+    owners: &[Fact],
+    endings: &Endings,
+) -> Vec<Fact<'a>> {
     claims.sort_by_key(|(m, c)| (m.said_on, &m.source_id, m.revision, &c.value));
     claims.dedup();
     let mut facts = Vec::with_capacity(claims.len());
@@ -104,10 +176,7 @@ fn history<'a>(mut claims: Vec<(&'a Message, &'a Claim)>, owners: &[Fact]) -> Ve
                 if claim.key == "migration.deadline" && message.role == Role::Participant =>
             {
                 // A promise binds its speaker, never a different assignee.
-                if let Some(owner) = answer(owners, Some(fact.date))
-                    && (owner.status != Status::Confirmed
-                        || owner.value.as_ref() != Some(&message.speaker))
-                {
+                if !endings.can_commit(owners, &fact) {
                     fact.status = Status::Reported;
                 }
             }
@@ -117,7 +186,9 @@ fn history<'a>(mut claims: Vec<(&'a Message, &'a Claim)>, owners: &[Fact]) -> Ve
             {
                 // Never apply a correction to an inaccessible original or infer a
                 // historical date from the correction alone.
-                if let Some(i) = antecedent(&facts, message) {
+                if !endings.missing_original(&fact)
+                    && let Some(i) = antecedent(&facts, message)
+                {
                     let target = &mut facts[i];
                     target.corrected_on = Some(message.said_on);
                     fact.status = Status::Confirmed;
@@ -133,10 +204,7 @@ fn history<'a>(mut claims: Vec<(&'a Message, &'a Claim)>, owners: &[Fact]) -> Ve
                 // A participant can amend their own commitment. A handover or
                 // an unresolved dispute blocks them from setting a new deadline.
                 if let Some(i) = antecedent(&facts, message)
-                    && answer(owners, Some(fact.date)).is_none_or(|owner| {
-                        owner.status == Status::Confirmed
-                            && owner.value.as_ref() == Some(&message.speaker)
-                    })
+                    && endings.can_commit(owners, &fact)
                 {
                     fact.status = Status::Confirmed;
                     fact.prior = Some(i);
@@ -145,7 +213,7 @@ fn history<'a>(mut claims: Vec<(&'a Message, &'a Claim)>, owners: &[Fact]) -> Ve
             Kind::Completion
                 if message.role == Role::Participant && claim.key == "migration.status" =>
             {
-                if let Some(owner) = answer(owners, Some(fact.date))
+                if let Some(owner) = answer(owners, Some(fact.date), endings)
                     && owner.status == Status::Confirmed
                     && owner.value.as_ref() == Some(&message.speaker)
                 {
@@ -189,15 +257,11 @@ fn equivalent(a: &Claim, b: &Claim) -> bool {
     }
 }
 
-fn answer(facts: &[Fact], as_of: Option<NaiveDate>) -> Option<Answer> {
-    let mut current: Vec<_> = facts
-        .iter()
-        .filter(|f| f.corrected_on.is_none() && as_of.is_none_or(|day| f.date <= day))
-        .collect();
+fn retain_active(current: &mut Vec<&Fact>) {
     // A lead can explicitly reopen their own earlier choice. A question
     // cannot. Another lead's still-live decision remains a disagreement.
     let mut reopened = BTreeMap::new();
-    for fact in &current {
+    for fact in current.iter() {
         if fact.message.role == Role::Lead && fact.claim.kind == Kind::Open {
             let last = reopened.entry(&fact.message.speaker).or_insert(fact.date);
             *last = (*last).max(fact.date);
@@ -219,8 +283,9 @@ fn answer(facts: &[Fact], as_of: Option<NaiveDate>) -> Option<Answer> {
             current.retain(|f| f.claim.kind != Kind::Open || f.date >= day);
         }
     }
-    let highest = current.iter().map(|f| priority(f)).max()?;
-    current.retain(|f| priority(f) == highest);
+    if let Some(highest) = current.iter().map(|f| priority(f)).max() {
+        current.retain(|f| priority(f) == highest);
+    }
     if let Some(start) = current
         .iter()
         .filter(|f| f.status == Status::Confirmed && f.reset)
@@ -229,8 +294,19 @@ fn answer(facts: &[Fact], as_of: Option<NaiveDate>) -> Option<Answer> {
     {
         current.retain(|f| f.date >= start);
     }
+}
 
-    let first = current[0];
+fn answer(facts: &[Fact], as_of: Option<NaiveDate>, endings: &Endings) -> Option<Answer> {
+    let mut current: Vec<_> = facts
+        .iter()
+        .filter(|f| {
+            f.corrected_on.is_none()
+                && as_of.is_none_or(|day| f.date <= day)
+                && !endings.ended(f, as_of)
+        })
+        .collect();
+    retain_active(&mut current);
+    let first = *current.first()?;
     let unanimous = current.iter().all(|f| equivalent(first.claim, f.claim));
     let status = if !unanimous && current.iter().any(|fact| fact.status == Status::Confirmed) {
         Status::Conflict
@@ -264,15 +340,17 @@ fn answer(facts: &[Fact], as_of: Option<NaiveDate>) -> Option<Answer> {
     })
 }
 
-pub fn resolve(evidence: &[Evidence], lens: &Lens) -> Vec<Answer> {
+fn each_history(
+    evidence: &[Evidence],
+    known_by: Option<NaiveDate>,
+    endings: &Endings,
+    mut visit: impl FnMut(&[Fact]),
+) {
     // Apply the knowledge cutoff before linking corrections to their sources.
     // Apply valid time afterwards, so a later correction can repair an earlier answer.
     let mut grouped = BTreeMap::<&str, Vec<_>>::new();
     for item in evidence {
-        if lens
-            .known_by
-            .is_some_and(|day| item.message.learned_on > day)
-        {
+        if known_by.is_some_and(|day| item.message.learned_on > day) {
             continue;
         }
         for claim in &item.claims {
@@ -282,15 +360,134 @@ pub fn resolve(evidence: &[Evidence], lens: &Lens) -> Vec<Answer> {
                 .push((&item.message, claim));
         }
     }
-    let owners = history(grouped.remove("migration.owner").unwrap_or_default(), &[]);
-    let mut answers: Vec<_> = answer(&owners, lens.as_of).into_iter().collect();
-    answers.extend(
-        grouped
-            .into_values()
-            .filter_map(|claims| answer(&history(claims, &owners), lens.as_of)),
+    let owners = history(
+        grouped.remove("migration.owner").unwrap_or_default(),
+        &[],
+        endings,
     );
+    visit(&owners);
+    for claims in grouped.into_values() {
+        visit(&history(claims, &owners, endings));
+    }
+}
+
+pub fn resolve(evidence: &[Evidence], lens: &Lens) -> Vec<Answer> {
+    resolve_visible(evidence, lens, &Endings::default()).0
+}
+
+pub(crate) fn resolve_visible(
+    evidence: &[Evidence],
+    lens: &Lens,
+    endings: &Endings,
+) -> (Vec<Answer>, Vec<String>) {
+    let mut answers = Vec::new();
+    let mut withheld = Vec::new();
+    each_history(evidence, lens.known_by, endings, |facts| {
+        if let Some(a) = answer(facts, lens.as_of, endings) {
+            answers.push(a);
+        } else if let Some(old) = facts.iter().find(|f| {
+            f.status == Status::Confirmed
+                && lens.as_of.is_none_or(|d| f.date <= d)
+                && endings.ended(f, lens.as_of)
+        }) {
+            withheld.push(old.claim.key.clone());
+        }
+    });
     answers.sort_by(|a, b| a.key.cmp(&b.key));
-    answers
+    (answers, withheld)
+}
+
+/// Direct replacements across permitted sources. Revisions of one source are
+/// handled separately. An ordinary disagreement never supplies a winner.
+pub(crate) fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
+    let mut links = Vec::new();
+    let source = |f: &Fact| SourceRef {
+        source_id: f.message.source_id.clone(),
+        revision: f.message.revision,
+    };
+    let mut link = |from: &Fact, to: &Fact, reason| {
+        if from.status == Status::Confirmed && from.message.source_id != to.message.source_id {
+            links.push(ClaimLink {
+                key: to.claim.key.clone(),
+                from: source(from),
+                to: source(to),
+                reason,
+                effective_on: to.date,
+            });
+        }
+    };
+    each_history(evidence, None, &Endings::default(), |facts| {
+        // A correction amends exactly its own antecedent. Two competing
+        // corrections of that antecedent on one day cannot be ordered.
+        let mut corrections = BTreeMap::new();
+        for f in facts {
+            if f.claim.kind == Kind::Correction
+                && let Some(i) = f.prior
+            {
+                corrections
+                    .entry(i)
+                    .and_modify(|to| *to = None)
+                    .or_insert(Some(f));
+            }
+        }
+        for (i, to) in corrections {
+            if let Some(to) = to {
+                link(&facts[i], to, LinkReason::Correction);
+            }
+        }
+
+        let mut timeline: Vec<_> = facts
+            .iter()
+            .filter(|f| {
+                f.corrected_on.is_none()
+                    && (f.status == Status::Confirmed
+                        || (f.message.role == Role::Lead && f.claim.kind == Kind::Open))
+            })
+            .collect();
+        timeline.sort_by_key(|f| f.date);
+        let mut start = 0;
+        let mut seen = 0;
+        for day in timeline.chunk_by(|a, b| a.date == b.date) {
+            let today = seen;
+            seen += day.len();
+            if day.iter().any(|f| f.claim.kind == Kind::Open) {
+                // Reopening one lead's choice can reveal another's earlier claim.
+                start = 0;
+                continue;
+            }
+            if !day.iter().any(|f| f.reset) {
+                continue;
+            }
+            let mut next = timeline[start..seen].to_vec();
+            retain_active(&mut next);
+            if !next.iter().any(|f| f.reset && f.date == day[0].date) {
+                continue;
+            }
+            if let [new] = next.as_slice() {
+                // A corrected change keeps the original transition, followed
+                // by its correction. The next change starts at the repair.
+                let mut target = *new;
+                while let (Kind::Correction, Some(i)) = (target.claim.kind, target.prior) {
+                    target = &facts[i];
+                }
+                let reason = match target.claim.kind {
+                    Kind::Change => LinkReason::Change,
+                    Kind::Resolution => LinkReason::Resolution,
+                    _ => unreachable!("only changes and resolutions reset a history"),
+                };
+                let mut previous = timeline[start..today].to_vec();
+                retain_active(&mut previous);
+                for old in previous {
+                    link(old, target, reason);
+                }
+            }
+            // Subsequent changes only replace sources in the current interval.
+            start = today;
+        }
+    });
+    links.sort_by(|a, b| (a.effective_on, a).cmp(&(b.effective_on, b)));
+    links.dedup();
+    links
 }
 
 #[cfg(test)]
@@ -408,6 +605,24 @@ mod tests {
     }
 
     #[test]
+    fn a_late_switch_splits_the_chain_but_same_day_rivals_have_no_winner() {
+        let choice = event("old", 1, Role::Lead, Kind::Decision, "database", "Oak");
+        let end = event("end", 6, Role::Lead, Kind::Change, "database", "Pine");
+        let mut late = event("late", 4, Role::Lead, Kind::Change, "database", "Palm");
+        late.message.learned_on = day(8);
+        let rival = event("rival", 4, Role::Lead, Kind::Change, "database", "Elm");
+        let mut items = [end, choice, late];
+        let links = supersessions(&items);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].from.source_id, "old");
+        assert_eq!(links[0].to.source_id, "late");
+        assert_eq!(links[0].to, links[1].from);
+        assert_eq!(links[1].to.source_id, "end");
+        items[0] = rival;
+        assert!(supersessions(&items).is_empty());
+    }
+
+    #[test]
     fn conflict_survives_replay_and_a_new_claim_until_explicitly_resolved() {
         let key = "migration.owner";
         let mut items = vec![
@@ -430,6 +645,15 @@ mod tests {
         assert_eq!(resolved.status, Status::Confirmed);
         assert_eq!(resolved.citations.len(), 1);
         assert_eq!(resolved.citations[0].source_id, "settled");
+        let links = supersessions(&items);
+        assert_eq!(links.len(), 4);
+        assert!(disputed[0].citations.iter().all(|source| {
+            links.iter().any(|link| {
+                link.reason == LinkReason::Resolution
+                    && link.from.source_id == source.source_id
+                    && link.to.source_id == "settled"
+            })
+        }));
     }
 
     #[test]
@@ -472,6 +696,15 @@ mod tests {
         assert_eq!(changed.value.as_deref(), Some("2027-04-16"));
         assert_eq!(changed.effective_on, Some(day(8)));
         assert_eq!(changed.reason, None);
+        let links = supersessions(&items);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].reason, LinkReason::Correction);
+        assert_eq!(links[0].effective_on, day(2));
+        assert_eq!(links[0].from.source_id, "promise");
+        assert_eq!(links[0].to.source_id, "repair");
+        assert_eq!(links[1].from, links[0].to);
+        assert_eq!(links[1].reason, LinkReason::Change);
+        assert_eq!(links[1].effective_on, day(8));
     }
 
     #[test]

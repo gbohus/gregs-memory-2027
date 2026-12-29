@@ -166,62 +166,6 @@ async fn an_existing_reason_or_compound_decision_can_link_two_choices() -> Resul
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "requires scripts/lab test"]
-async fn excluded_dialogue_invalidates_negative_checks_and_a_gap_holds_every_task() -> Result<()> {
-    assert!(std::env::var("GM_DATABASE")?.starts_with("gm27_test_"));
-    let db = Store::connect().await?;
-    db.init().await?;
-    let p = "sim-coverage-handoff";
-    let session = Session {
-        project: p,
-        id: "fiction-coverage-handoff",
-        projectless: false,
-    };
-    let at = "2027-01-03T11:00:00Z".parse()?;
-    let hook = json!({
-        "session_id":session.id, "turn_id":"choice", "cwd":"/demo/Atlas",
-        "hook_event_name":"UserPromptSubmit", "prompt":"We chose Rust."
-    });
-    session
-        .apply(&db, Action::Hook(&serde_json::to_vec(&hook)?, at))
-        .await?;
-    db.drain().await?;
-    for key in ["language", "blocker"] {
-        db.plan(p, key, &[key.into()], &["prepare".into()]).await?;
-    }
-    session.apply(&db, Action::Pause).await?;
-    assert_eq!(
-        db.resume(p, "blocker").await?.review["blocker"],
-        Review::Incomplete
-    );
-    assert!(db.complete(p, "blocker", "prepare").await.is_err());
-    assert!(
-        db.plan(p, "new-negative", &["blocker".into()], &["prepare".into()])
-            .await
-            .is_err()
-    );
-    let header = json!({"type":"session_meta","payload":{
-        "id":session.id, "thread_source":"user", "originator":"Codex Desktop", "cwd":"/demo/Atlas"
-    }});
-    let snapshot = format!("{header}\n");
-    session
-        .apply(&db, Action::Resume(snapshot.as_bytes(), at))
-        .await?;
-    let partial = format!("{snapshot}{{\"type\":");
-    session
-        .apply(&db, Action::Sync(partial.as_bytes(), at))
-        .await?;
-    assert!(db.recall(p, Lens::default()).await?.awaiting_transcript);
-    held(&db, p, "language").await?;
-    assert!(
-        db.plan(p, "new-positive", &["language".into()], &["prepare".into()])
-            .await
-            .is_err()
-    );
-    Ok(())
-}
-
 fn prompt(turn: &str, text: &str) -> String {
     let record = json!({"timestamp":"2027-01-04T10:00:00Z","type":"response_item","payload":{
         "type":"message","id":format!("user-{turn}"),"role":"user",
@@ -266,15 +210,25 @@ async fn a_missing_prompt_and_partial_replay_hold_only_the_affected_project() ->
         "session_id":session.id, "turn_id":"next", "cwd":"/demo/Atlas",
         "hook_event_name":"UserPromptSubmit", "prompt":text
     });
-    session
-        .apply(&db, Action::Signal(&serde_json::to_vec(&hook)?, at))
-        .await?;
-    snapshot.push_str(&prompt("next", text));
+    let signal = serde_json::to_vec(&hook)?;
+    let context = json!({"type":"turn_context","payload":{"turn_id":"next"}});
+    snapshot.push_str(&format!("{context}\n"));
     let partial = &snapshot.as_bytes()[..snapshot.len() - 2];
-    for action in [Action::Status, Action::Sync(partial, at)] {
+    // Completing the turn metadata clears the partial line, but cannot
+    // resolve the missing prompt until the original dialogue arrives.
+    for (action, missing, incomplete_line) in [
+        (Action::Sync(partial, at), 0, true),
+        (Action::Hook(&signal, at), 1, true),
+        (Action::Sync(snapshot.as_bytes(), at), 1, false),
+    ] {
         let status = session.apply(&db, action).await?;
-        assert_eq!(status.missing, 1);
-        assert_eq!(status.partial, matches!(action, Action::Sync(..)));
+        assert_eq!((status.missing, status.partial), (missing, incomplete_line));
+        assert!(db.recall(p, Lens::default()).await?.awaiting_transcript);
+        assert!(
+            db.plan(p, "new-positive", &["database".into()], &["prepare".into()])
+                .await
+                .is_err()
+        );
         for key in ["database", "blocker"] {
             assert_eq!(db.resume(p, key).await?.review[key], Review::Incomplete);
             held(&db, p, key).await?;
@@ -285,10 +239,12 @@ async fn a_missing_prompt_and_partial_replay_hold_only_the_affected_project() ->
         }
     }
     assert!(db.complete(control, "database", "prepare").await?);
+    snapshot.push_str(&prompt("next", text));
     let restored = session
         .apply(&db, Action::Sync(snapshot.as_bytes(), at))
         .await?;
     assert_eq!(restored.missing, 0);
+    assert!(!restored.partial);
     db.drain().await?;
     for key in ["database", "blocker"] {
         assert_eq!(db.resume(p, key).await?.review[key], Review::Unchanged);
@@ -315,6 +271,16 @@ async fn new_excluded_prompts_hold_old_plans_without_leaking_or_disabling_replan
         let at = "2027-01-05T12:00:00Z".parse()?;
         let text = if paused {
             session.apply(&db, Action::Pause).await?;
+            assert_eq!(
+                db.resume(&p, "blocker").await?.review["blocker"],
+                Review::Incomplete
+            );
+            held(&db, &p, "blocker").await?;
+            assert!(
+                db.plan(&p, "new-negative", &["blocker".into()], &["prepare".into()])
+                    .await
+                    .is_err()
+            );
             "We changed the database to BirchDB."
         } else {
             "We changed the database to BirchDB. Fake password: fixture"

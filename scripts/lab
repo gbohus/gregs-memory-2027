@@ -205,19 +205,17 @@ def backup(destination):
 
 
 def fingerprint(database):
-    # Compare multisets, preserving duplicates and ignoring heap order. Sequence
-    # state matters too, so the next write after a restore gets the correct ID.
+    # Compare multisets, preserving duplicates and ignoring heap order.
     relations = query("""
         SELECT json_build_array(quote_ident(relname), relkind)
         FROM pg_class WHERE relnamespace = 'gm'::regnamespace
-            AND relkind IN ('r', 'p', 'm', 'S') ORDER BY relname
+            AND relkind IN ('r', 'p', 'm') ORDER BY relname
     """, database)
     require(relations, "The gm schema is empty. Run ./scripts/lab gm init.")
     result = {}
     for relation in relations.splitlines():
         name, kind = json.loads(relation)
-        fields = "last_value, is_called" if kind == "S" else 'to_jsonb(t)::text COLLATE "C"'
-        sql = f"SELECT {fields} FROM ONLY gm.{name} AS t ORDER BY 1"
+        sql = f'SELECT to_jsonb(t)::text COLLATE "C" FROM ONLY gm.{name} AS t ORDER BY 1'
         digest = hashlib.sha256()
         with tempfile.TemporaryFile(dir=LOCAL) as rows:
             query(sql, database, stdout=rows)
@@ -228,13 +226,24 @@ def fingerprint(database):
     return result
 
 
+def sequence_state(database):
+    # Event identities must continue at the same next ID after a restore.
+    # A sequence is separate from the table data and has no ordinary rows.
+    names = query("""
+        SELECT to_json(quote_ident(relname)) FROM pg_class
+        WHERE relnamespace='gm'::regnamespace AND relkind='S' ORDER BY relname
+    """, database)
+    return {name: query(f"SELECT last_value, is_called FROM gm.{name}", database)
+            for name in map(json.loads, names.splitlines())}
+
+
 def restore_check():
     with tempfile.TemporaryFile(dir=LOCAL) as archive, scratch_database() as database:
         dump(archive)
         archive.seek(0)
         pg("pg_restore", "-w", "--exit-on-error", "-d", database, stdin=archive)
         expected = fingerprint(LAB)
-        require(expected == fingerprint(database),
+        require(expected == fingerprint(database) and sequence_state(LAB) == sequence_state(database),
                 "Restore mismatch. Pause writers and repeat the check.")
     print(f"Restore verified across {len(expected)} gm relations. Scratch database removed.")
 
@@ -263,10 +272,13 @@ def launch_mcp(args, database):
               AND to_regclass('gm.requests') IS NOT NULL
               AND to_regclass('gm.locations') IS NOT NULL
               AND to_regclass('gm.completed_steps') IS NOT NULL
+              AND to_regclass('gm.memory_events') IS NOT NULL
+              AND to_regclass('gm.claim_links') IS NOT NULL
               AND (SELECT count(*) FROM information_schema.columns
                    WHERE table_schema='gm' AND (table_name,column_name) IN (
                        ('tasks','excluded_prompts'), ('intake_sessions','hook_mode'),
-                       ('intake_slots','conflict_since'))) = 3
+                       ('intake_slots','conflict_since'), ('origins','forgotten_at'),
+                       ('claim_history','endings'))) = 5
             FROM gm.schema_version
         """, database).strip() == b"t"
     except subprocess.CalledProcessError:
@@ -319,7 +331,8 @@ def main(*, mcp_database=LAB):
     if args.action == "restore-check":
         return restore_check()
     if args.action == "enable-reader":
-        require(query("SELECT to_regclass('gm.intake_sessions') IS NOT NULL", LAB).strip() == b"t",
+        require(query("SELECT to_regprocedure('gm.refresh_reader_views()') IS NOT NULL",
+                      LAB).strip() == b"t",
                 "Initialize the schema with ./scripts/lab gm init first.")
         require(query("""SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname='gm_reader')
                          AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='browse')""",

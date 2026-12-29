@@ -33,6 +33,8 @@ Each CLI process ran in a new empty directory with temporary read-only MCP acces
 
 ## Repeat the exercise
 
+The original server offered only `resume_task` and `recall`. The `expected_tools_only` check keeps that original criterion for this known task. A newer reader that also checks `review_work` or `trace_memory` will miss that one check even if it gives the correct answer. Evaluate the decision, evidence, review status and next step separately.
+
 Run from the repository root after starting the local lab and caching the locked build dependencies. The first command checks the fixtures and database behavior without a model. The second invokes three ephemeral model sessions through an installed, authenticated Codex CLI. Set `CODEX_CLI` to that executable. Model responses can vary.
 
 ```sh

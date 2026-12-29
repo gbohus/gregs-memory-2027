@@ -32,14 +32,36 @@ In the Atlas scenario, look for a confirmed database, an open engine choice and 
 ./scripts/lab gm resume --project "$project" --task T17
 ```
 
-The next step is `prepare`. Repeating `complete` for `inventory` returns `recorded: false`. Completion records a lab receipt. It performs no external work. To simulate loss of access **only in this new scenario**, run the following commands. Withdrawal permanently hides the source in this lab, including in historical results. It leaves the stored rows intact.
+The next step is `prepare`. Repeating `complete` for `inventory` returns `recorded: false`. Completion records a local receipt. It performs no external work. Try finding the remaining step without supplying a task ID.
+
+```sh
+./scripts/lab gm review-work --project "$project"
+```
+
+## Forget, revisit and restore
+
+**Never delete an accepted memory.** Forget removes the source from ordinary recall and from the decisions that can authorize a next step. For a simulated conversation the prompt and final reply move together. In the optional viewer, choose **Search history** to revisit a topic, then **Inspect to restore** to work in the correct project.
+
+```sh
+./scripts/lab gm forget --project "$project" --source-id msg_u02
+./scripts/lab gm resume --project "$project" --task T17
+./scripts/lab gm trace --query FernDB --project "$project"
+./scripts/lab gm restore --project "$project" --source-id msg_u02
+./scripts/lab gm resume --project "$project" --task T17
+```
+
+The first resume should report `paused_for_review`. The trace retrieves the original without restoring it. The final resume can offer `prepare` again if the same decision still governs. A new decision can supersede the restored one. History links run from the earlier claim to the replacement, with the topic, reason, effective date and both source revisions. A clear correction repairs a mistaken account. A change applies from its effective date. Neither permits a new step merely because somebody read the history.
+
+If the replacement itself is forgotten, the earlier choice stays superseded. A fresh independent choice can settle the topic. PostgreSQL retains source revisions, extracted claim versions, retired links and visibility events. The service rejects deletion and truncation on saved memory tables. A database administrator can still change the schema. Backups contain retained records, including dormant and restricted material. Keep them private. A restore from an old copy cannot know about later access changes.
+
+To simulate **permanent loss of read access** only in this fictional project, use `revoke`. All revisions then stay out of recall, history and citations even after a restore request. The stored records remain.
 
 ```sh
 ./scripts/lab gm revoke --project "$project" --source-id msg_u02
 ./scripts/lab gm resume --project "$project" --task T17
 ```
 
-The completed step remains recorded. The database is now unavailable, so the next step is withheld.
+The completed step remains recorded. The database choice is unavailable, so the remaining step is held.
 
 ## Rehearse an interruption and restore
 
@@ -51,13 +73,13 @@ With the lab running, use `python3 -B scripts/rehearse.py`. It creates two dispo
 | An interrupt arrives, then half a message | Leave the database unsettled and hold the next step. |
 | Restore into a second database | Inventory is complete and the transcript is still incomplete. |
 | The full transcript arrives twice | One new source waits for processing. |
-| A worker drains the queue | Riley switched to JuniperDB. Recheck the plan before preparing the schema. The separate forgotten turn stays gone. |
+| A worker drains the queue | Riley switched to JuniperDB. Recheck the plan before preparing the schema. The forgotten turn stays out of ordinary answers. |
 
 ## Inspect simulated capture
 
 Greg approved retaining screened user prompts and final assistant replies. Credentials, instructions from the application, private reasoning, tool logs, attachments and anything that cannot be screened reliably stay out. Keep live capture off during testing.
 
-The recommended experiment uses `intake signal`. It records the turn and what is missing. Only the complete transcript supplies text. A session cannot switch between signal and direct hook modes. If coverage changes because a user prompt was skipped, earlier dependent plans wait for review. A skipped assistant reply alone cannot change the lead’s decision. The direct hook path remains a fictional comparison.
+Both `intake signal` and its compatibility alias `intake hook` record only turn metadata and gaps. A hook may omit evidence of an attachment, so the complete screened transcript is the sole source of text for simulated intake. A skipped user prompt can suspend an earlier dependent plan. A skipped assistant reply alone cannot change the lead’s decision. See the [current signal and transcript exercise](benchmarks/follow/README.md) and the [archived direct-hook comparison](benchmarks/capture/README.md).
 
 The `follow-fixtures` command is restricted to a disposable test database and its own private fixture folder. It never takes a path from a hook. It checks for changed files every 150 ms, verifies the old prefix and waits for complete new records. Each conversation without a project retains a separate identity. To reproduce the automatic path use the [20-conversation exercise](benchmarks/follow/README.md) or run the full test suite. The [blind handoff exercise](benchmarks/handoff/README.md) checks reader behavior before and after replay.
 
@@ -70,14 +92,14 @@ To put the small fictional Atlas example in the running lab, use the following c
 ./scripts/lab gm recall --project sim-atlas
 ```
 
-- `intake hook` accepts one synthetic UserPromptSubmit, Stop or Interrupt envelope on standard input. It ignores the supplied transcript path. An optional `--hook-output` returns an empty JSON object on success so receipts stay out of the conversation. A normal receipt reports counts after the transaction commits. A worker wakes on a PostgreSQL notification and also checks every three seconds while idle. See [measured timings and limits](benchmarks/capture/README.md).
+- `intake hook` accepts one synthetic UserPromptSubmit, Stop or Interrupt envelope on standard input. It ignores the supplied transcript path. An optional `--hook-output` returns an empty JSON object on success so receipts stay out of the conversation. A normal receipt reports counts after the transaction commits. A worker wakes on a PostgreSQL notification and also checks every three seconds while idle.
 - `sync` takes the complete synthetic transcript on standard input. It verifies the previously accepted prefix and processes new complete lines. A partial record, missing prompt or disputed delivery holds current conclusions. A matching original can resolve a dispute. A new ID never counts as permission to switch projects. The example uses `/demo/Atlas`. The `--no-project` variant uses `/demo/Personal` and a separate reading scope for each conversation.
-- Use a `sim-` project and `fiction-` session for every intake operation. Supply a fictional UTC receipt time with `--at` for hook, sync and resume. `pause` skips new material. `resume` needs a complete snapshot to skip the paused interval. Late hooks without an original timestamp must wait for the transcript. The lab accepts up to 64 KiB per record and 8 MiB per snapshot.
-- `forget --source-id ID` removes the simulated turn and its reply from current lab rows. Opaque markers prevent reintroduction on replay. This does not erase original transcripts, past exports, old database pages, logs or backups. If the full transcript reveals an attachment a text-only hook omitted, a provisional copy may have been visible before reconciliation. Real collection remains off.
+- Use a `sim-` project and `fiction-` session for every intake operation. Supply a fictional UTC receipt time with `--at` for signal, hook, sync and resume. `pause` skips new material. `resume` needs a complete snapshot to skip the paused interval. Late hooks without an original timestamp must wait for the transcript. The lab accepts up to 64 KiB per record and 8 MiB per snapshot.
+- `intake forget --source-id ID` parks both sides of a simulated turn. Replaying the transcript cannot restore them. A newly discovered exclusion permanently hides the affected source and any dependent reply from the reader, while keeping the original admitted record. A never-admitted message leaves no stored text.
 
 ## Browse PostgreSQL on this Mac
 
-In TablePlus, open **Greg’s Memory 2027 · Read only**, choose the **browse** schema at the lower left and open **sources**. The `body` column holds original text, `claims` shows what the worker extracted and `locations` traces a source to its conversation. Each revision has a row. Summaries are rebuilt on read. The nine views reflect current data and omit withdrawn sources. The profile sees all fictional lab projects. It is a convenience for the local operator and supplies no isolation between users on the same Mac account.
+In TablePlus, open **Greg’s Memory 2027 · Read only**, choose the **browse** schema at the lower left and open **sources**. The `body` column holds original text, `claims` shows what the worker extracted and `locations` traces a source to its conversation. Each revision has a row. Summaries are rebuilt on read. The nine views reflect current data and omit forgotten and withdrawn sources from the visible source records. The profile sees all fictional lab projects. It is a convenience for the local operator and supplies no isolation between users on the same Mac account.
 
 On a new initialized checkout, `./scripts/lab enable-reader` optionally creates the local reader role and views once. Use the socket directory printed by that command as the PostgreSQL host, port `57327`, database `gm27_lab`, user `gm_reader` and no password in this socket-only lab. The server accepts no TCP connections. The optional views and grants stay out of backups so the receiving machine can create its own reader. Leave the cluster files managed by PostgreSQL.
 
@@ -86,7 +108,7 @@ On a new initialized checkout, `./scripts/lab enable-reader` optionally creates 
 Use `./scripts/check` after a first build. It runs format, JavaScript, Git whitespace, Clippy, database, process and restore checks offline. It fails if the PostgreSQL tests are skipped.
 
 - `./scripts/lab serve` initializes the schema, serves the optional workspace at `http://127.0.0.1:7717/` and runs the worker. Use Ctrl+C to stop it. `./scripts/lab gm worker` runs just the worker. A capture receipt confirms durable storage. Check pending and failed counts before relying on a decision.
-- After `./scripts/lab gm init`, use `./scripts/lab mcp-config` to print the local Codex entry. It launches the prebuilt read-only server with `./scripts/lab mcp`. Pass `--project "$project"` at startup to limit that connection. The two tools are `recall` and `resume_task`. No command here installs a client integration or enables capture.
+- After `./scripts/lab gm init`, use `./scripts/lab mcp-config` to print the local Codex entry. It launches the prebuilt read-only server with `./scripts/lab mcp`. Pass `--project "$project"` at startup to limit that connection. The four read-only tools are `recall`, `trace_memory`, `review_work` and `resume_task`. No command here installs a client integration or enables capture.
 - `./scripts/lab gm recall` shows all groups. `./scripts/lab gm resume --task T17` checks for matching tasks across all projects. Add `--project "$project"` to narrow either command. A new task, step receipt or source withdrawal always names the target explicitly.
 - `./scripts/lab test` runs the Rust suite including database and process tests in a disposable database. Plain `cargo test` skips the database-dependent tests.
 - `./scripts/lab restore-check` compares a fresh dump against a disposable local restore. Pause writers during comparison. `./scripts/lab backup .local/lab.backup` creates a private archive at a new path and refuses to overwrite an existing one.

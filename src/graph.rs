@@ -1,0 +1,315 @@
+//! Directed replacements between concrete claims. Original rows, extraction
+//! versions and earlier interpretations survive a change in the timeline.
+use crate::{
+    model::{ClaimLink, Evidence, Kind, Lens, LinkReason, SourceRef, Status},
+    resolve::{Endings, Limit, supersessions},
+    store::{EXTRACTOR, LabError, Store, read_source, snapshot, valid_id},
+};
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use tokio_postgres::{GenericClient, IsolationLevel, Transaction, types::Json};
+
+fn source(e: &Evidence) -> SourceRef {
+    SourceRef {
+        source_id: e.message.source_id.clone(),
+        revision: e.message.revision,
+    }
+}
+
+// The next revision replaces a particular claim only when both versions
+// actually contain it. Other keys in a multi-claim message remain independent.
+fn revision_links(before: &Evidence, after: &Evidence, links: &mut Vec<ClaimLink>) {
+    for claim in &after.claims {
+        if before.claims.iter().any(|old| old.key == claim.key) {
+            links.push(ClaimLink {
+                key: claim.key.clone(),
+                from: source(before),
+                to: source(after),
+                reason: LinkReason::Revision,
+                effective_on: claim.effective_on.unwrap_or(after.message.said_on),
+            });
+        }
+    }
+}
+
+pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
+    // Workers can finish in either order. The final worker publishes links
+    // in the same transaction as its claims.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,270031))",
+        &[&project],
+    )
+    .await?;
+    if tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM gm.sources s JOIN gm.origins o USING(project,source_id)
+        WHERE s.project=$1 AND o.revoked_at IS NULL AND s.state <> 'ready')",
+            &[&project],
+        )
+        .await?
+        .get(0)
+    {
+        return Ok(());
+    }
+    let rows = tx.query(
+        "SELECT s.*,o.speaker,o.role,l.location FROM gm.sources s
+         JOIN gm.origins o USING(project,source_id)
+         JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
+         WHERE s.project=$1 AND o.revoked_at IS NULL AND s.state='ready' AND s.extractor_version=$2
+         ORDER BY s.source_id,s.revision", &[&project,&EXTRACTOR]).await?;
+    let mut latest: Vec<Evidence> = Vec::new();
+    let mut links = Vec::new();
+    for r in rows {
+        let current = Evidence {
+            message: read_source(&r)?,
+            origin: r.try_get::<_, Json<_>>("location")?.0,
+            references: vec![],
+            claims: r.try_get::<_, Json<_>>("claims")?.0,
+        };
+        if let Some(prior) = latest.last_mut()
+            && prior.message.source_id == current.message.source_id
+        {
+            revision_links(prior, &current, &mut links);
+            *prior = current;
+        } else {
+            latest.push(current);
+        }
+    }
+    links.extend(supersessions(&latest));
+    let mut wanted: BTreeSet<_> = links.into_iter().collect();
+    // Keep hidden endpoint relationships internal. Losing access to a newer
+    // choice must never silently reinstate its predecessor.
+    let old = tx
+        .query(
+            "SELECT c.* FROM gm.claim_links c
+        JOIN gm.origins a ON (a.project,a.source_id)=(c.project,c.from_source)
+        JOIN gm.origins b ON (b.project,b.source_id)=(c.project,c.to_source)
+        WHERE c.project=$1 AND c.retired_at IS NULL
+          AND a.revoked_at IS NULL AND b.revoked_at IS NULL",
+            &[&project],
+        )
+        .await?;
+    let mut retire = Vec::new();
+    for row in &old {
+        if row.try_get::<_, i32>("extractor_version")? != EXTRACTOR
+            || !wanted.remove(&decode_link(row)?)
+        {
+            retire.push(row.try_get::<_, i64>("link_id")?);
+        }
+    }
+    if !retire.is_empty() {
+        tx.execute(
+            "UPDATE gm.claim_links SET retired_at=clock_timestamp() WHERE link_id=ANY($1)",
+            &[&retire],
+        )
+        .await?;
+    }
+    if !wanted.is_empty() {
+        tx.execute(
+            "INSERT INTO gm.claim_links
+             (project,claim_key,from_source,from_revision,to_source,to_revision,reason,effective_on,extractor_version)
+             SELECT $1,l->>'key',l#>>'{from,source_id}',(l#>>'{from,revision}')::integer,
+                 l#>>'{to,source_id}',(l#>>'{to,revision}')::integer,l->>'reason',
+                 (l->>'effective_on')::date,$2 FROM jsonb_array_elements($3::jsonb) l
+             ON CONFLICT DO NOTHING", &[&project,&EXTRACTOR,&Json(&wanted)]).await?;
+    }
+    Ok(())
+}
+
+fn decode_link(row: &tokio_postgres::Row) -> Result<ClaimLink> {
+    Ok(ClaimLink {
+        from: SourceRef {
+            source_id: row.try_get("from_source")?,
+            revision: row.try_get("from_revision")?,
+        },
+        to: SourceRef {
+            source_id: row.try_get("to_source")?,
+            revision: row.try_get("to_revision")?,
+        },
+        key: row.try_get("claim_key")?,
+        reason: serde_json::from_value(Value::String(row.try_get("reason")?))?,
+        effective_on: row.try_get("effective_on")?,
+    })
+}
+
+// Only negative constraints cross a visibility boundary. Read no dormant or
+// withdrawn value, quotation or explanation. Keep effective time separate from
+// when we learned of the change, even after late evidence rewires the graph.
+pub(crate) async fn endings(
+    db: &impl GenericClient,
+    project: &str,
+    lens: &Lens,
+) -> Result<Endings> {
+    let rows = db.query(
+        "WITH hidden AS MATERIALIZED (
+           SELECT DISTINCT ON (o.source_id) o.source_id,o.speaker,o.role,s.revision,s.said_on,
+                  s.extractor_version
+           FROM gm.origins o JOIN gm.sources s USING(project,source_id)
+           WHERE o.project=$1 AND (o.revoked_at IS NOT NULL OR o.forgotten_at IS NOT NULL)
+             AND ($2::date IS NULL OR s.learned_on <= $2)
+           ORDER BY o.source_id, s.revision DESC
+         )
+         SELECT e->>'key', COALESCE((e->>'effective_on')::date, h.said_on),
+              e->>'kind', CASE WHEN e->>'kind'='open' THEN h.speaker END
+           FROM hidden h JOIN gm.claim_history c ON c.project=$1 AND
+            (c.source_id,c.revision,c.extractor_version)=(h.source_id,h.revision,h.extractor_version)
+           CROSS JOIN LATERAL jsonb_array_elements(c.endings) e
+           WHERE h.role='lead'
+         UNION ALL
+         SELECT c.claim_key,c.effective_on,c.reason,c.from_source
+           FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND
+            (c.to_source,c.to_revision)=(h.source_id,h.revision)
+           WHERE c.retired_at IS NULL AND
+             (c.reason='correction' OR (h.role='participant' AND c.reason='change'))
+         UNION ALL
+         SELECT c.claim_key,c.effective_on,'missing',c.to_source
+           FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND c.from_source=h.source_id
+           WHERE c.retired_at IS NULL AND c.reason='correction'",
+         &[&project,&lens.known_by]).await?;
+    let mut limits = Endings::default();
+    for r in rows {
+        let kind = match r.try_get::<_, &str>(2)? {
+            "open" => Limit::ReopenedBy(r.try_get(3)?),
+            "correction" => Limit::Corrected(r.try_get(3)?),
+            "missing" => Limit::MissingOriginal(r.try_get(3)?),
+            "change" | "resolution" => Limit::Change,
+            _ => anyhow::bail!("Unknown transition"),
+        };
+        limits.add(r.try_get(0)?, r.try_get(1)?, kind);
+    }
+    Ok(limits)
+}
+
+impl Store {
+    /// Explicit history only. A match never changes authority or visibility.
+    pub async fn trace_memory(
+        &self,
+        project: Option<&str>,
+        query: Option<&str>,
+        source_id: Option<&str>,
+    ) -> Result<Value> {
+        if let Some(id) = project {
+            valid_id(id)?;
+        }
+        match (query, source_id) {
+            (Some(q), None)
+                if (3..=256).contains(&q.trim().len())
+                    && q.len() <= 256
+                    && !q.chars().any(char::is_control) => {}
+            (None, Some(id)) if project.is_some() => valid_id(id)?,
+            _ => {
+                return Err(LabError::Invalid(
+                    "Specify a topic of 3 to 256 bytes, or one project and source ID.",
+                )
+                .into());
+            }
+        }
+        let mut db = self.client().await?;
+        let tx = db
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        // Exact IDs never cross scopes. A revoked original can't be found
+        // directly, through another version, or as an edge endpoint.
+        let rows=tx.query(
+            "SELECT s.*,o.speaker,o.role,o.forgotten_at IS NOT NULL AS dormant,l.location
+             FROM gm.sources s JOIN gm.origins o USING(project,source_id)
+             JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
+             WHERE o.revoked_at IS NULL AND ($1::text IS NULL OR s.project=$1)
+               AND s.state='ready' AND s.extractor_version=$4
+               AND (s.claims='[]'::jsonb OR EXISTS
+                    (SELECT FROM jsonb_array_elements(s.claims) c WHERE c->>'kind'<>'inference'))
+               AND (s.source_id=$3 OR ($2::text IS NOT NULL AND
+                  (strpos(lower(s.body),lower($2))>0 OR strpos(lower(o.speaker),lower($2))>0
+                    OR strpos(lower(l.location->>'conversation'),lower($2))>0
+                    OR strpos(lower(l.location->>'project'),lower($2))>0
+                    OR EXISTS (SELECT FROM jsonb_array_elements(s.claims) c
+                       WHERE c->>'kind'<>'inference' AND lower(c->>'key')=lower($2)))))
+             ORDER BY s.learned_on DESC,s.revision DESC,s.project,s.source_id LIMIT 11",
+            &[&project,&query.map(str::trim),&source_id,&EXTRACTOR]).await?;
+        let mut more = rows.len() > 10;
+        let mut matches = Vec::new();
+        let mut cache = BTreeMap::new();
+        let mut used = 0;
+        for row in rows.iter().take(10) {
+            let message = read_source(row)?;
+            let id = &message.project;
+            if !cache.contains_key(id) {
+                cache.insert(id.clone(), snapshot(&tx, id, Lens::default()).await?);
+            }
+            let view = &cache[id];
+            let claims: Json<Vec<crate::model::Claim>> = row.try_get("claims")?;
+            let keys: BTreeSet<&str> = claims
+                .0
+                .iter()
+                .filter(|c| c.kind != Kind::Inference)
+                .map(|c| c.key.as_str())
+                .collect();
+            let current: Vec<_> = view
+                .answers
+                .iter()
+                .filter(|a| {
+                    keys.contains(a.key.as_str())
+                        && !(a.key.starts_with("default.") && a.status == Status::Suggested)
+                })
+                .collect();
+            let edges = tx
+                .query(
+                    "SELECT c.* FROM gm.claim_links c
+                 JOIN gm.origins a ON (a.project,a.source_id)=(c.project,c.from_source)
+                 JOIN gm.origins b ON (b.project,b.source_id)=(c.project,c.to_source)
+                 WHERE c.project=$1 AND ((c.from_source=$2 AND c.from_revision=$3)
+                                    OR (c.to_source=$2 AND c.to_revision=$3))
+                   AND c.retired_at IS NULL AND a.revoked_at IS NULL AND b.revoked_at IS NULL
+                 ORDER BY c.claim_key,c.effective_on,c.from_source,c.from_revision,c.to_source,c.to_revision",
+                    &[id, &message.source_id, &message.revision],
+                )
+                .await?;
+            let (outgoing, incoming): (Vec<_>, Vec<_>) = edges
+                .iter()
+                .map(decode_link)
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .partition(|edge| {
+                    edge.from.source_id == message.source_id
+                        && edge.from.revision == message.revision
+                });
+            let mut item = serde_json::to_value(message)?;
+            item["origin"] = row.try_get::<_, Json<Value>>("location")?.0;
+            item["dormant"] = json!(row.try_get::<_, bool>("dormant")?);
+            item["superseded_by"] = json!(outgoing);
+            item["supersedes"] = json!(incoming);
+            item["current"] = json!(current);
+            let ended: Vec<_> = view
+                .superseded_keys
+                .iter()
+                .filter(|key| keys.contains(key.as_str()))
+                .collect();
+            if !ended.is_empty() {
+                item["superseded_keys"] = json!(ended);
+            }
+            item["incomplete"] = json!(
+                view.pending > 0 || view.failed > 0 || view.awaiting_transcript || view.excluded
+            );
+            let len = serde_json::to_vec(&item)?.len();
+            if used + len > 120 * 1024 {
+                if matches.is_empty() {
+                    return Err(LabError::Invalid(
+                        "This source has too many related claims for one trace.",
+                    )
+                    .into());
+                }
+                more = true;
+                break;
+            }
+            matches.push(item);
+            used += len;
+        }
+        tx.commit().await?;
+        Ok(json!({"matches":matches,"more":more,
+            "guidance":"History is context. Use current answers for decisions and recheck before acting. A dormant source stays dormant until explicitly restored."}))
+    }
+}

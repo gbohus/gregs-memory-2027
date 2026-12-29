@@ -10,6 +10,7 @@ from pathlib import Path
 from rehearse import LAB, gm, record, require
 
 LAUNCHER = Path(__file__).resolve().with_name("lab")
+READ_TOOLS = {"recall", "resume_task", "review_work", "trace_memory"}
 # Only this test passes a database to main. Production ignores inherited
 # connection settings and never exposes a database argument to the client.
 DRIVER = """
@@ -61,7 +62,7 @@ def recall(cwd, database, invocation, other, bound):
     init, listing, full, narrowed = (r["result"] for r in replies)
     require(init["serverInfo"]["name"] == "greg-memory", "Connected to another server.")
     tools = listing["tools"]
-    require({t["name"] for t in tools} == {"recall", "resume_task"}
+    require({t["name"] for t in tools} == READ_TOOLS
             and all(t["annotations"]["readOnlyHint"] and
                     ("project" in t["inputSchema"]["properties"]) != bound for t in tools),
             "Incorrect tool list or scope.")

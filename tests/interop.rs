@@ -85,6 +85,27 @@ impl Gm {
         self.read(id, "resume_task", json!({"task_id":task}))
     }
 
+    // Other tests in the same disposable database may fill the first page.
+    fn review_work(&mut self, mut id: u32) -> Result<Vec<Value>> {
+        let mut tasks = Vec::new();
+        let mut args = json!({});
+        loop {
+            let page = self.read(id, "review_work", args.clone())?;
+            let expected = match args["cursor"].as_str() {
+                Some(cursor) => cli(&["review-work", "--cursor", cursor])?,
+                None => cli(&["review-work"])?,
+            };
+            assert_eq!(page, expected);
+            tasks.extend_from_slice(page["tasks"].as_array().context("missing tasks")?);
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                return Ok(tasks);
+            };
+            assert_ne!(args["cursor"], cursor, "stalled work cursor");
+            args = json!({"cursor":cursor});
+            id += 1;
+        }
+    }
+
     fn read(&mut self, id: u32, name: &str, args: Value) -> Result<Value> {
         let reply = self.request(id, "tools/call", json!({"name":name,"arguments":args}))?;
         let result = &reply["result"];
@@ -217,11 +238,10 @@ fn same_mcp_session_honors_the_bound_project_and_rechecks_revocation() -> Result
     let mut client = Gm::mcp(Some(project))?;
     let listed = client.request(2, "tools/list", json!({}))?;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
-    assert_eq!(tools[0]["name"], "recall");
-    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
-    assert_eq!(tools[1]["name"], "resume_task");
-    assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert!(tool["inputSchema"]["properties"].get("project").is_none());
+    }
 
     let first = client.recall(3, json!({}))?;
     assert_eq!(first, cli(&["recall", "--project", project])?);
@@ -298,7 +318,6 @@ fn personal_recall_keeps_identical_source_ids_in_their_own_projects() -> Result<
     let mut client = Gm::mcp(None)?;
     let listed = client.request(2, "tools/list", json!({}))?;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
     for tool in tools {
         let fields = &tool["inputSchema"]["properties"];
         assert_eq!(fields["project"]["type"], "string");
@@ -553,9 +572,20 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
     );
     assert!(!first.to_string().contains("PostgreSQL"));
 
-    // An unbound reader can find a unique task, but must never choose between
-    // two identically named tasks with different progress and decisions.
+    // Start without a task or project ID. Keep this same reader open across
+    // both a changed dependency and completed work in the other project.
     let mut personal = Gm::mcp(None)?;
+    let before = personal.review_work(100)?;
+    assert!(
+        before.iter().any(|t| t["project"] == project
+            && t["task_id"] == "X17"
+            && t["next_step"] == "prepare")
+    );
+    assert!(
+        before
+            .iter()
+            .any(|t| t["project"] == control && t["task_id"] == "Z43")
+    );
     let ambiguous = personal.resume(2, "X17")?;
     assert_eq!(ambiguous, cli(&["resume", "--task", "X17"])?);
     assert_eq!(ambiguous["ambiguous"], true);
@@ -576,6 +606,21 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
     assert_eq!(unique["project"], control);
     assert_eq!(unique["next_step"], "inventory");
     assert_eq!(unique["current"][0]["value"], "PostgreSQL");
+    for (task, step) in [
+        ("X17", "inventory"),
+        ("Z43", "inventory"),
+        ("Z43", "prepare"),
+    ] {
+        cli(&[
+            "complete",
+            "--project",
+            control,
+            "--task",
+            task,
+            "--step",
+            step,
+        ])?;
+    }
 
     for (id, args) in [
         (3, json!({"task_id":"Z43"})),
@@ -609,13 +654,52 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
     let waiting = client.resume(6, "X17")?;
     assert_eq!(waiting["review"]["database"], "processing");
     assert_eq!(waiting["current"], json!([]));
+    assert_eq!(waiting["state"], "processing");
     assert!(waiting["next_step"].is_null());
     cli(&["worker", "--drain"])?;
     let changed = client.resume(7, "X17")?;
     assert_eq!(changed["review"]["database"], "changed");
     assert_eq!(changed["current"][0]["value"], "BirchDB");
     assert_eq!(changed["current"][0]["citations"][0]["revision"], 2);
+    assert_eq!(changed["state"], "paused_for_review");
     assert!(changed["next_step"].is_null());
+
+    let after = personal.review_work(200)?;
+    let relevant: Vec<_> = after
+        .iter()
+        .filter(|t| t["project"] == project || t["project"] == control)
+        .collect();
+    assert_eq!(relevant.len(), 2, "finished Z43 must disappear");
+    for (scope, state, next) in [
+        (project, "changed", None),
+        (control, "unchanged", Some("prepare")),
+    ] {
+        let task = relevant.iter().find(|t| t["project"] == scope).unwrap();
+        assert_eq!(task["task_id"], "X17");
+        assert_eq!(task["completed_count"], 1);
+        assert_eq!(task["remaining_count"], 1);
+        assert_eq!(task["review"]["database"], state);
+        assert_eq!(
+            task["state"],
+            if next.is_some() {
+                "ready"
+            } else {
+                "paused_for_review"
+            }
+        );
+        assert_eq!(task.get("next_step"), Some(&json!(next)));
+    }
+    let bound = client.read(9, "review_work", json!({}))?;
+    assert_eq!(bound, cli(&["review-work", "--project", project])?);
+    assert_eq!(bound["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(bound["tasks"][0]["project"], project);
+    let denied = client.request(
+        10,
+        "tools/call",
+        json!({"name":"review_work","arguments":{"project":control}}),
+    )?;
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(!denied.to_string().contains(control));
 
     cli(&["revoke", "--project", project, "--source-id", "L3"])?;
     let hidden = client.resume(8, "X17")?;

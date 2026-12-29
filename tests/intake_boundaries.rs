@@ -36,7 +36,7 @@ async fn setup(project: &'static str, id: &'static str) -> Result<(Store, Sessio
 }
 
 fn hook(s: &Session<'_>, turn: &str, text: &str, reply: bool) -> Vec<u8> {
-    let mut v = json!({"session_id":s.id, "turn_id":turn,"cwd":if s.projectless{"/demo/Personal"}else{"/demo/Atlas"}});
+    let mut v = json!({"session_id":s.id, "turn_id":turn,"cwd":"/demo/Atlas"});
     if reply {
         v["hook_event_name"] = json!("Stop");
         v["last_assistant_message"] = json!(text);
@@ -50,29 +50,51 @@ fn hook(s: &Session<'_>, turn: &str, text: &str, reply: bool) -> Vec<u8> {
 fn baseline(s: &Session<'_>) -> String {
     BASE.replace("fiction-101", s.id)
 }
+fn with_first_turn(s: &Session<'_>, prompt: &str, reply: &str) -> String {
+    baseline(s)
+        .replace(
+            "Could we try Cedar for memory? I’m still comparing engines.",
+            prompt,
+        )
+        .replace("I recommend Cedar.", reply)
+}
 
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
 async fn withdrawn_prompt_cannot_be_read_through_an_existing_or_late_reply() -> Result<()> {
-    let (db, s) = setup("sim-withdraw", "fiction-withdraw").await?;
-    for (turn, late) in [("first", false), ("second", true)] {
-        let p = hook(&s, turn, CHOICE, false);
-        let a = hook(&s, turn, REPLY, true);
-        s.apply(&db, Action::Hook(&p, time(3))).await?;
-        if !late {
-            s.apply(&db, Action::Hook(&a, time(3))).await?;
-        }
+    for (project, id, late) in [
+        ("sim-withdraw", "fiction-withdraw", false),
+        ("sim-late-withdraw", "fiction-late-withdraw", true),
+    ] {
+        let (db, s) = setup(project, id).await?;
+        let snapshot = with_first_turn(&s, CHOICE, REPLY);
+        let mut lines = snapshot.split_inclusive('\n');
+        let prompt_only: String = lines.by_ref().take(2).collect();
+        let full = format!("{prompt_only}{}", lines.next().unwrap());
+        let initial = if late { &prompt_only } else { &full };
+        s.apply(&db, Action::Sync(initial.as_bytes(), time(3)))
+            .await?;
         db.drain().await?;
         let view = db.recall(s.project, Lens::default()).await?;
+        assert_eq!(view.evidence.iter().any(|e| e.message.text == REPLY), !late);
         let prompt = view
             .evidence
             .iter()
             .find(|e| e.message.text == CHOICE)
             .unwrap();
-        assert_eq!(prompt.origin.turn_id.as_deref(), Some(turn));
+        assert_eq!(prompt.origin.turn_id.as_deref(), Some("turn-1"));
         assert!(db.revoke(s.project, &prompt.message.source_id).await?);
-        s.apply(&db, Action::Hook(&a, time(4))).await?;
-        s.apply(&db, Action::Hook(&p, time(4))).await?;
+        assert!(
+            db.restore(s.project, &prompt.message.source_id)
+                .await
+                .is_err()
+        );
+        let a = hook(&s, "turn-1", REPLY, true);
+        s.apply(&db, Action::Signal(&a, time(4))).await?;
+        let state = s
+            .apply(&db, Action::Follow(full.as_bytes(), time(4)))
+            .await?;
+        assert_eq!(state.filtered, i64::from(late));
         db.drain().await?;
         for lens in [Lens::default(), known(3)] {
             let after = db.recall(s.project, lens).await?;
@@ -89,25 +111,28 @@ async fn withdrawn_prompt_cannot_be_read_through_an_existing_or_late_reply() -> 
 #[ignore = "requires scripts/lab test"]
 async fn a_late_native_timestamp_cannot_rewrite_what_we_knew() -> Result<()> {
     let (db, s) = setup("sim-date", "fiction-date").await?;
-    let msg = CHOICE.to_owned() + " We haven’t chosen a memory engine.";
-    s.apply(&db, Action::Hook(&hook(&s, "turn-2", &msg, false), time(4)))
+    let all = baseline(&s);
+    let dated = all.lines().next_back().unwrap();
+    let mut undated: serde_json::Value = serde_json::from_str(dated)?;
+    undated.as_object_mut().unwrap().remove("timestamp");
+    undated["payload"].as_object_mut().unwrap().remove("id");
+    let initial_text = format!("{}\n{undated}\n", all.lines().next().unwrap());
+    s.apply(&db, Action::Sync(initial_text.as_bytes(), time(4)))
         .await?;
     db.drain().await?;
     let initial = db.recall(s.project, known(4)).await?;
     let original = &initial.evidence[0];
     assert_eq!(original.message.said_on, time(4).date_naive());
     assert!(original.origin.sent_at.is_none());
-    let all = baseline(&s);
-    s.apply(&db, Action::Sync(all.as_bytes(), time(6))).await?;
+    let updated = format!("{initial_text}{dated}\n");
+    s.apply(&db, Action::Follow(updated.as_bytes(), time(6)))
+        .await?;
     assert_eq!(db.recall(s.project, known(4)).await?, initial);
     db.drain().await?;
     let revised = db.recall(s.project, Lens::default()).await?;
-    assert_eq!(revised.evidence.len(), 3);
-    let changed = revised
-        .evidence
-        .iter()
-        .find(|e| e.origin.message_id == "msg_u02")
-        .unwrap();
+    assert_eq!(revised.evidence.len(), 1);
+    let changed = &revised.evidence[0];
+    assert_eq!(changed.origin.message_id, "msg_u02");
     assert_eq!(changed.message.source_id, original.message.source_id);
     assert_eq!(changed.message.revision, 2);
     assert_eq!(changed.message.said_on, time(3).date_naive());
@@ -127,52 +152,14 @@ async fn a_late_native_timestamp_cannot_rewrite_what_we_knew() -> Result<()> {
     s.apply(&db, Action::Forget(&changed.message.source_id))
         .await?;
     db.init().await?;
-    assert!(!serde_json::to_string(&db.recall(s.project, known(4)).await?)?.contains("FernDB"));
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "requires scripts/lab test"]
-async fn projectless_sessions_do_not_borrow_a_named_projects_scope() -> Result<()> {
-    let (db, mut personal) = setup("sim-private", "fiction-personal").await?;
-    personal.projectless = true;
-    let p = hook(&personal, "t", "We chose Rust for this project.", false);
-    personal.apply(&db, Action::Hook(&p, time(3))).await?;
-    for other in [
-        Session {
-            project: personal.project,
-            id: "fiction-other",
-            projectless: false,
-        },
-        Session {
-            project: personal.project,
-            id: "fiction-personal2",
-            projectless: true,
-        },
-        Session {
-            project: "sim-other",
-            id: personal.id,
-            projectless: true,
-        },
-    ] {
-        assert!(
-            other
-                .apply(
-                    &db,
-                    Action::Hook(&hook(&other, "t", CHOICE, false), time(3))
-                )
-                .await
-                .is_err()
-        );
+    s.apply(&db, Action::Sync(updated.as_bytes(), time(7)))
+        .await?;
+    for lens in [known(4), known(6), Lens::default()] {
+        assert!(!serde_json::to_string(&db.recall(s.project, lens).await?)?.contains("FernDB"));
     }
-    db.drain().await?;
-    let view = db.recall(personal.project, Lens::default()).await?;
-    assert_eq!(view.evidence.len(), 1);
-    let e = &view.evidence[0];
-    assert!(e.origin.project_id.is_none() && e.origin.project.is_none());
-    assert_eq!(e.origin.conversation_id, personal.id);
-    assert_eq!(e.origin.turn_id.as_deref(), Some("t"));
-    assert!(!serde_json::to_string(&view)?.contains("Atlas"));
+    assert!(db.restore(s.project, &changed.message.source_id).await?);
+    assert_eq!(db.recall(s.project, known(4)).await?, initial);
+    assert_eq!(db.recall(s.project, Lens::default()).await?, revised);
     Ok(())
 }
 
@@ -180,12 +167,9 @@ async fn projectless_sessions_do_not_borrow_a_named_projects_scope() -> Result<(
 #[ignore = "requires scripts/lab test"]
 async fn conflicting_delivery_holds_the_plan_until_the_original_is_checked() -> Result<()> {
     let (db, s) = setup("sim-disagreement", "fiction-disagreement").await?;
-    let text = CHOICE.to_owned() + " We haven’t chosen a memory engine.";
-    s.apply(
-        &db,
-        Action::Hook(&hook(&s, "turn-2", &text, false), time(3)),
-    )
-    .await?;
+    let original = baseline(&s);
+    s.apply(&db, Action::Sync(original.as_bytes(), time(3)))
+        .await?;
     db.drain().await?;
     db.plan(
         s.project,
@@ -194,12 +178,36 @@ async fn conflicting_delivery_holds_the_plan_until_the_original_is_checked() -> 
         &["index".into()],
     )
     .await?;
-    let alternate = baseline(&s).replace("FernDB", "MapleDB");
+    // Keep the verified prefix intact. Dispute the same native message in the suffix.
+    let disputed = original
+        .lines()
+        .next_back()
+        .unwrap()
+        .replace("FernDB", "MapleDB");
+    let alternate = format!("{original}{disputed}\n");
+    // Parking should neither discard the conflicting delivery nor make it
+    // affect unrelated work. Restoration must respect the unresolved conflict.
+    let id = db
+        .recall(s.project, Lens::default())
+        .await?
+        .answers
+        .into_iter()
+        .find(|a| a.key == "database")
+        .unwrap()
+        .citations[0]
+        .source_id
+        .clone();
+    db.forget(s.project, &id).await?;
     assert!(
         s.apply(&db, Action::Sync(alternate.as_bytes(), time(4)))
             .await
             .is_err()
     );
+    let state = s.apply(&db, Action::Status).await?;
+    assert_eq!((state.offset, state.conflicts), (original.len(), 1));
+    let parked = db.recall(s.project, Lens::default()).await?;
+    assert!(!parked.awaiting_transcript && !serde_json::to_string(&parked)?.contains("FernDB"));
+    db.restore(s.project, &id).await?;
     let view = db.recall(s.project, Lens::default()).await?;
     assert!(view.awaiting_transcript && view.summary.is_empty() && view.answers.is_empty());
     assert!(!serde_json::to_string(&view)?.contains("MapleDB"));
@@ -215,9 +223,8 @@ async fn conflicting_delivery_holds_the_plan_until_the_original_is_checked() -> 
             .status,
         Status::Confirmed
     );
-    let matched = baseline(&s);
     let state = s
-        .apply(&db, Action::Sync(matched.as_bytes(), time(5)))
+        .apply(&db, Action::Sync(original.as_bytes(), time(5)))
         .await?;
     assert_eq!((state.stored, state.conflicts), (3, 0));
     db.drain().await?;
@@ -230,41 +237,144 @@ async fn conflicting_delivery_holds_the_plan_until_the_original_is_checked() -> 
 
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
-async fn exclusions_cover_replies_and_replays_before_storage() -> Result<()> {
-    let (db, s) = setup("sim-no-content", "fiction-no-content").await?;
-    let sensitive = "Fake password: only-for-the-fictional-test and the database is CobaltDB.";
-    let echo = "You said CobaltDB.";
-    let p = hook(&s, "turn-1", sensitive, false);
-    let r = hook(&s, "turn-1", echo, true);
-    for raw in [&p, &r] {
-        let receipt = s.apply(&db, Action::Hook(raw, time(2))).await?;
-        assert!(!serde_json::to_string(&receipt)?.contains("Cobalt"));
-        assert_eq!(receipt.stored, 0);
+async fn dormant_turns_accept_provenance_but_never_a_conflicting_replay() -> Result<()> {
+    let (db, s) = setup("sim-parked", "fiction-parked").await?;
+    let all = with_first_turn(&s, "We chose Rust for this project.", "Rust it is.");
+    let mut lines = all.split_inclusive('\n');
+    let header = lines.next().unwrap();
+    let prompt = lines.next().unwrap();
+    let reply = lines.next().unwrap();
+    let mut initial = header.to_string();
+    for raw in [prompt, reply] {
+        let mut item: serde_json::Value = serde_json::from_str(raw)?;
+        item.as_object_mut().unwrap().remove("timestamp");
+        item["payload"].as_object_mut().unwrap().remove("id");
+        initial.push_str(&format!("{item}\n"));
     }
-    let snap = baseline(&s)
-        .replace(
-            "Could we try Cedar for memory? I’m still comparing engines.",
-            sensitive,
-        )
-        .replace("I recommend Cedar.", echo);
-    let status = s.apply(&db, Action::Sync(snap.as_bytes(), time(4))).await?;
-    assert_eq!((status.filtered, status.stored), (2, 1));
+    initial.push_str(lines.next().unwrap());
+    s.apply(&db, Action::Sync(initial.as_bytes(), time(4)))
+        .await?;
     db.drain().await?;
-    let v = db.recall(s.project, Lens::default()).await?;
-    assert!(v.excluded);
-    assert_eq!(v.evidence.len(), 1);
-    assert_eq!(v.evidence[0].origin.message_id, "msg_u02");
-    assert!(!serde_json::to_string(&v)?.contains("Cobalt"));
-    assert!(
-        db.plan(
-            s.project,
-            "absence",
-            &["blocker".into()],
-            &["prepare".into()]
-        )
-        .await
-        .is_err()
-    );
+    let before = db.recall(s.project, known(4)).await?;
+    let source = &before
+        .evidence
+        .iter()
+        .find(|e| e.message.text == "Rust it is.")
+        .unwrap()
+        .message
+        .source_id;
+    db.forget(s.project, source).await?;
+    let parked = db.recall(s.project, Lens::default()).await?;
+    assert_eq!(parked.evidence.len(), 1);
+    // The native transcript supplies IDs and dates for both parked originals.
+    let verified = format!("{initial}{prompt}{reply}");
+    s.apply(&db, Action::Follow(verified.as_bytes(), time(5)))
+        .await?;
+    db.drain().await?;
+    assert_eq!(db.recall(s.project, Lens::default()).await?, parked);
+    for pair in [
+        format!("{}{reply}", prompt.replace("Rust", "Swift")),
+        format!("{prompt}{}", reply.replace("Rust", "Swift")),
+    ] {
+        let bad = format!("{verified}{pair}");
+        let err = s
+            .apply(&db, Action::Follow(bad.as_bytes(), time(6)))
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("Swift"));
+        let status = s.apply(&db, Action::Status).await?;
+        assert_eq!((status.offset, status.conflicts), (verified.len(), 1));
+        assert_eq!(db.recall(s.project, Lens::default()).await?, parked);
+        // Restoring visibility cannot turn disputed text into an instruction.
+        assert!(db.restore(s.project, source).await?);
+        let held = db.recall(s.project, Lens::default()).await?;
+        assert!(held.awaiting_transcript && held.answers.is_empty());
+        assert!(!serde_json::to_string(&held)?.contains("Swift"));
+        let cleared = s
+            .apply(&db, Action::Sync(verified.as_bytes(), time(7)))
+            .await?;
+        assert_eq!(cleared.conflicts, 0);
+        assert_eq!(db.recall(s.project, known(4)).await?, before);
+        let current = db.recall(s.project, Lens::default()).await?;
+        for native in ["msg_u01", "msg_a01"] {
+            let part = current
+                .evidence
+                .iter()
+                .find(|e| e.origin.message_id == native)
+                .unwrap();
+            assert_eq!(part.message.revision, 2);
+            assert_eq!(part.message.said_on, time(2).date_naive());
+        }
+        db.forget(s.project, source).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn exclusions_cover_replies_and_replays_in_either_delivery_order() -> Result<()> {
+    for (project, id, attachment, hook_first) in [
+        ("sim-no-content", "fiction-no-content", false, true),
+        ("sim-image-first", "fiction-image-first", true, false),
+        ("sim-image-last", "fiction-image-last", true, true),
+    ] {
+        let (db, s) = setup(project, id).await?;
+        let text = if attachment {
+            "I chose CobaltDB as the database for Project Atlas."
+        } else {
+            "Fake password: only-for-the-fictional-test and the database is CobaltDB."
+        };
+        let echo = "You said CobaltDB.";
+        let signals = [
+            hook(&s, "turn-1", text, false),
+            hook(&s, "turn-1", echo, true),
+        ];
+        let mut snapshot = with_first_turn(&s, text, echo);
+        if attachment {
+            let mut rows: Vec<serde_json::Value> = snapshot
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<Result<_, _>>()?;
+            let msg = &mut rows[1]["payload"];
+            msg["content"] = json!([{"type":"input_text","text":text},{"type":"input_image"}]);
+            msg["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+                json!(["text", "image"]);
+            snapshot = rows.iter().map(|r| format!("{r}\n")).collect();
+        }
+        if hook_first {
+            for raw in &signals {
+                let receipt = s.apply(&db, Action::Hook(raw, time(2))).await?;
+                assert!(!serde_json::to_string(&receipt)?.contains("Cobalt"));
+                assert_eq!(receipt.stored, 0);
+            }
+        }
+        s.apply(&db, Action::Sync(snapshot.as_bytes(), time(4)))
+            .await?;
+        for raw in &signals {
+            s.apply(&db, Action::Signal(raw, time(5))).await?;
+        }
+        let status = s
+            .apply(&db, Action::Follow(snapshot.as_bytes(), time(6)))
+            .await?;
+        assert_eq!((status.filtered, status.stored, status.missing), (2, 1, 0));
+        db.drain().await?;
+        let view = db.recall(s.project, Lens::default()).await?;
+        assert!(view.excluded && !view.awaiting_transcript);
+        assert_eq!(view.evidence.len(), 1);
+        assert_eq!(view.evidence[0].origin.message_id, "msg_u02");
+        assert!(!serde_json::to_string(&view)?.contains("Cobalt"));
+        assert!(!serde_json::to_string(&db.recall(project, known(3)).await?)?.contains("Cobalt"));
+        assert!(
+            db.plan(
+                s.project,
+                "absence",
+                &["blocker".into()],
+                &["prepare".into()]
+            )
+            .await
+            .is_err()
+        );
+    }
     Ok(())
 }
 
@@ -313,48 +423,5 @@ async fn unseen_change_after_pause_withholds_old_answer_until_recovery() -> Resu
             .any(|a| a.key == "database" && a.value.as_deref() == Some("BirchDB"))
     );
     assert!(db.resume(s.project, "T1").await?.next_step.is_none());
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "requires scripts/lab test"]
-async fn an_attachment_cannot_become_a_text_only_choice_in_either_delivery_order() -> Result<()> {
-    for (project, id, hook_first) in [
-        ("sim-image-first", "fiction-image-first", false),
-        ("sim-image-last", "fiction-image-last", true),
-    ] {
-        let (db, s) = setup(project, id).await?;
-        let prompt = hook(&s, "turn-2", CHOICE, false);
-        let answer = hook(&s, "turn-2", REPLY, true);
-        let mut rows: Vec<serde_json::Value> = baseline(&s)
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<Result<_, _>>()?;
-        let msg = &mut rows[3]["payload"];
-        msg["content"] = json!([{"type":"input_text","text":CHOICE},{"type":"input_image"}]);
-        msg["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
-            json!(["text", "image"]);
-        let snapshot: String = rows.iter().map(|r| format!("{r}\n")).collect();
-        if hook_first {
-            for raw in [&prompt, &answer] {
-                s.apply(&db, Action::Hook(raw, time(3))).await?;
-            }
-            db.drain().await?;
-        }
-        s.apply(&db, Action::Sync(snapshot.as_bytes(), time(4)))
-            .await?;
-        for raw in [&prompt, &answer] {
-            s.apply(&db, Action::Hook(raw, time(5))).await?;
-        }
-        let status = s
-            .apply(&db, Action::Sync(snapshot.as_bytes(), time(6)))
-            .await?;
-        assert_eq!(status.stored, 2);
-        db.drain().await?;
-        for lens in [Lens::default(), known(3)] {
-            let view = db.recall(project, lens).await?;
-            assert!(!serde_json::to_string(&view)?.contains("FernDB"));
-        }
-    }
     Ok(())
 }

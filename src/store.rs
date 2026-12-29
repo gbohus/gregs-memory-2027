@@ -1,6 +1,6 @@
 //! One local operator, project-scoped sources and a durable background queue.
 //! A committed receipt guarantees storage. Claims become available separately.
-use crate::{extract::extract, model::*, resolve::resolve};
+use crate::{extract::extract, model::*, resolve::resolve_visible};
 use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, NaiveDate};
 use serde::Serialize;
@@ -12,14 +12,18 @@ use tokio::sync::{Notify, Semaphore};
 use tokio_postgres::{Client, Config, GenericClient, NoTls, Row, Transaction, types::Json};
 
 const SCHEMA: &str = include_str!("../sql/001_lab.sql");
-const EXTRACTOR: i32 = 3;
+pub(crate) const EXTRACTOR: i32 = 3;
 // Discover visible work and unfinished conversations, including those that
 // have not yielded their first message. A withdrawn origin alone is hidden.
-const PERSONAL_SCOPES: &str = "SELECT project FROM gm.origins WHERE revoked_at IS NULL
+const PERSONAL_SCOPES: &str =
+    "SELECT project FROM gm.origins WHERE revoked_at IS NULL AND forgotten_at IS NULL
      UNION SELECT i.project FROM gm.intake_sessions i
      WHERE i.paused OR i.partial OR EXISTS (
        SELECT FROM gm.intake_slots s WHERE s.session_id=i.session_id
-       AND (s.state IN ('missing','filtered','paused') OR s.conflict_since IS NOT NULL))
+       AND (s.state IN ('missing','filtered','paused') OR
+            (s.conflict_since IS NOT NULL AND s.state='stored' AND EXISTS (
+               SELECT FROM gm.origins o WHERE o.project=i.project AND o.source_id=s.source_id
+                 AND o.revoked_at IS NULL AND o.forgotten_at IS NULL))))
      ORDER BY project";
 
 #[derive(Debug, thiserror::Error)]
@@ -101,7 +105,7 @@ impl Role {
     }
 }
 
-fn read_source(row: &Row) -> Result<Message> {
+pub(crate) fn read_source(row: &Row) -> Result<Message> {
     Ok(Message {
         project: row.try_get("project")?,
         source_id: row.try_get("source_id")?,
@@ -209,12 +213,31 @@ impl Store {
             .await?;
         tx.batch_execute(include_str!("../sql/004_intake.sql"))
             .await?;
+        tx.batch_execute(include_str!("../sql/005_retention.sql"))
+            .await?;
+        let backfill: bool = tx
+            .query_one("SELECT to_regclass('gm.claim_links') IS NULL", &[])
+            .await?
+            .get(0);
+        tx.batch_execute(include_str!("../sql/006_claim_links.sql"))
+            .await?;
         // Rebuild from the original messages when interpretation changes. Never
         // expose a result from an earlier parser while a repair is pending.
         tx.execute(
             "UPDATE gm.sources s SET state='pending',claims=NULL,processed_at=NULL,extractor_version=NULL
              FROM gm.origins o WHERE s.project=o.project AND s.source_id=o.source_id
                AND o.revoked_at IS NULL AND s.extractor_version < $1", &[&EXTRACTOR]).await?;
+        if backfill {
+            for row in tx
+                .query(
+                    "SELECT DISTINCT project FROM gm.sources ORDER BY project",
+                    &[],
+                )
+                .await?
+            {
+                crate::graph::refresh(&tx, row.try_get(0)?).await?;
+            }
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -286,6 +309,11 @@ impl Store {
                 &[&project, &source],
             )
             .await?;
+        // This may withdraw the last queued item in a batch. Do not rely
+        // on the worker waking again to finish the remaining visible links.
+        if count > 0 {
+            crate::graph::refresh(&tx, project).await?;
+        }
         tx.commit().await?;
         Ok(count > 0)
     }
@@ -326,6 +354,7 @@ impl Store {
             "UPDATE gm.sources SET state=$4,claims=$5,processed_at=clock_timestamp(),extractor_version=$6
              WHERE project=$1 AND source_id=$2 AND revision=$3",
             &[&m.project,&m.source_id,&m.revision,&state,&claims,&EXTRACTOR]).await?;
+        crate::graph::refresh(&tx, &m.project).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -412,6 +441,35 @@ impl Store {
 }
 
 pub(crate) async fn insert_source(tx: &Transaction<'_>, input: &Capture) -> Result<Receipt> {
+    insert_revision(tx, input, false).await
+}
+
+// Only the intake reconciler may attach the original timestamp to a dormant
+// turn. It cannot change the words, speaker, role, visibility or access.
+pub(crate) async fn correct_intake_date(tx: &Transaction<'_>, input: &Capture) -> Result<Receipt> {
+    let m = &input.message;
+    ensure!(
+        m.project.starts_with("sim-") && m.revision == 2 && input.origin.is_none(),
+        "An intake date correction needs the original turn"
+    );
+    let original: bool = tx.query_one(
+        "SELECT EXISTS (SELECT FROM gm.intake_sessions i JOIN gm.intake_slots k USING(session_id)
+            JOIN gm.sources s ON (s.project,s.source_id)=(i.project,k.source_id)
+            WHERE i.project=$1 AND k.source_id=$2 AND k.state IN ('stored','forgotten')
+             AND s.revision=1 AND s.body=$3 AND s.said_on <> $4)",
+        &[&m.project,&m.source_id,&m.text,&m.said_on]).await?.get(0);
+    ensure!(
+        original,
+        "An intake date correction needs an unchanged original"
+    );
+    insert_revision(tx, input, true).await
+}
+
+async fn insert_revision(
+    tx: &Transaction<'_>,
+    input: &Capture,
+    date_only: bool,
+) -> Result<Receipt> {
     validate(input)?;
     let m = &input.message;
     let role = m.role.label();
@@ -424,9 +482,9 @@ pub(crate) async fn insert_source(tx: &Transaction<'_>, input: &Capture) -> Resu
     .await?;
     let origin = tx
         .query_one(
-            "SELECT revoked_at IS NULL, speaker=$3 AND role=$4
+            "SELECT revoked_at IS NULL AND (forgotten_at IS NULL OR $5), speaker=$3 AND role=$4
          FROM gm.origins WHERE project=$1 AND source_id=$2 FOR UPDATE",
-            &[&m.project, &m.source_id, &m.speaker, &role],
+            &[&m.project, &m.source_id, &m.speaker, &role, &date_only],
         )
         .await?;
     if !origin.get::<_, bool>(0) {
@@ -532,10 +590,20 @@ pub(crate) async fn snapshot(
         "SELECT COALESCE(bool_or(
             i.partial AND ($2::date IS NULL OR i.partial_since <= $2)
             OR k.state='missing' AND k.part='prompt' AND ($2::date IS NULL OR k.observed_at::date <= $2)
-            OR k.conflict_since IS NOT NULL AND ($2::date IS NULL OR k.conflict_since <= $2)
+            OR k.conflict_since IS NOT NULL AND k.state='stored'
+               AND ($2::date IS NULL OR k.conflict_since <= $2)
+               AND EXISTS (SELECT FROM gm.origins o WHERE o.project=i.project AND o.source_id=k.source_id
+                             AND o.revoked_at IS NULL AND o.forgotten_at IS NULL)
         ),false),
         COALESCE(bool_or(i.paused OR (k.state IN ('paused','filtered','missing')
-              AND ($2::date IS NULL OR k.observed_at::date <= $2))),false)
+              AND ($2::date IS NULL OR k.observed_at::date <= $2))),false),
+        (SELECT count(*) FILTER (WHERE s.state='pending') FROM gm.origins o
+         JOIN gm.sources s USING(project,source_id)
+         WHERE o.project=$1 AND o.forgotten_at IS NOT NULL AND o.revoked_at IS NULL
+              AND ($2::date IS NULL OR s.learned_on <= $2) AND s.state <> 'ready'),
+        (SELECT count(*) FROM gm.origins o JOIN gm.sources s USING(project,source_id)
+         WHERE o.project=$1 AND o.forgotten_at IS NOT NULL AND o.revoked_at IS NULL
+              AND ($2::date IS NULL OR s.learned_on <= $2) AND s.state='failed')
         FROM gm.intake_sessions i LEFT JOIN gm.intake_slots k USING(session_id)
         WHERE i.project=$1", &[&project,&lens.known_by]).await?;
     let awaiting_transcript = coverage.try_get::<_, bool>(0)?;
@@ -551,7 +619,7 @@ pub(crate) async fn snapshot(
             SELECT DISTINCT ON (s.source_id) s.*,o.speaker,o.role,
                 min(s.recorded_at) OVER (PARTITION BY s.source_id) AS first_seen
             FROM gm.sources s JOIN gm.origins o USING (project,source_id)
-            WHERE s.project=$1 AND o.revoked_at IS NULL
+            WHERE s.project=$1 AND o.revoked_at IS NULL AND o.forgotten_at IS NULL
               AND ($2::date IS NULL OR s.learned_on <= $2)
             ORDER BY s.source_id,s.revision DESC
          ) e JOIN gm.locations loc ON (loc.project,loc.source_id)=(e.project,e.source_id)
@@ -588,11 +656,19 @@ pub(crate) async fn snapshot(
     }
     // A new utterance can change any key. Withhold conclusions until the
     // projection is complete. Readers can still see the processed evidence.
-    let answers = if pending + failed == 0 && !awaiting_transcript {
-        resolve(&evidence, &lens)
-    } else {
-        Vec::new()
-    };
+    // A parked message may be a replacement whose effective date the
+    // background worker has not derived yet. Reveal no words or identities.
+    if !evidence.is_empty() {
+        pending += usize::try_from(coverage.try_get::<_, i64>(2)?)?;
+        failed += usize::try_from(coverage.try_get::<_, i64>(3)?)?;
+    }
+    let (answers, superseded_keys) =
+        if pending + failed == 0 && !awaiting_transcript && !evidence.is_empty() {
+            let endings = crate::graph::endings(db, project, &lens).await?;
+            resolve_visible(&evidence, &lens, &endings)
+        } else {
+            (Vec::new(), Vec::new())
+        };
     if let Some(date) = lens.as_of {
         // Retrospective corrections and late announcements can support an
         // earlier claim. Other, unrelated later sources stay out of this view.
@@ -612,6 +688,7 @@ pub(crate) async fn snapshot(
         failed,
         awaiting_transcript,
         excluded,
+        superseded_keys,
         summary: crate::summary::summarize(&answers),
         answers,
         evidence,

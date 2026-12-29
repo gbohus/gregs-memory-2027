@@ -115,37 +115,81 @@ async fn fictional_adapters_agree_on_identity_even_without_a_project() -> Result
         id: "fiction-source-ids",
         projectless: true,
     };
-    let raw = include_str!("fixtures/codex-lab/baseline.jsonl")
-        .replace("fiction-101", session.id)
-        .replace("/demo/Atlas", "/demo/Personal")
-        .replace("I recommend Cedar.", "I am Riley.");
+    let transcript = |s: &Session<'_>| {
+        let cwd = if s.projectless {
+            "/demo/Personal"
+        } else {
+            "/demo/Atlas"
+        };
+        include_str!("fixtures/codex-lab/baseline.jsonl")
+            .replace("fiction-101", s.id)
+            .replace("/demo/Atlas", cwd)
+            .replace("I recommend Cedar.", "I am Riley.")
+    };
+    let raw = transcript(&session);
     let at = "2027-01-04T12:00:00Z".parse()?;
     let hook = serde_json::to_vec(&json!({
         "hook_event_name":"UserPromptSubmit","session_id":session.id,"turn_id":"turn-1",
-        "cwd":"/demo/Personal","prompt":"Could we try Cedar for memory? I’m still comparing engines."
+        "cwd":"/demo/Personal","prompt":"I chose MapleDB as the database."
     }))?;
-    session.apply(&db, Action::Hook(&hook, at)).await?;
+    for action in [Action::Hook(&hook, at), Action::Signal(&hook, at)] {
+        let state = session.apply(&db, action).await?;
+        assert_eq!(state.hook_mode.as_deref(), Some("signal"));
+        assert_eq!((state.stored, state.missing), (0, 1));
+    }
     db.drain().await?;
     let early = db.recall(session.project, Lens::default()).await?;
-    assert_eq!(early.evidence.len(), 1);
-    let sync = Action::Sync(raw.as_bytes(), at);
-    session.apply(&db, sync).await?;
-    session.apply(&db, sync).await?;
+    assert!(early.awaiting_transcript && early.evidence.is_empty() && early.answers.is_empty());
+    session.apply(&db, Action::Sync(raw.as_bytes(), at)).await?;
+    // A private reading scope cannot be reused by a named project or another
+    // conversation. The original conversation also cannot switch scopes.
+    for other in [
+        Session {
+            project: session.project,
+            id: "fiction-other",
+            projectless: false,
+        },
+        Session {
+            project: session.project,
+            id: "fiction-personal2",
+            projectless: true,
+        },
+        Session {
+            project: "sim-other",
+            id: session.id,
+            projectless: true,
+        },
+    ] {
+        let other_raw = transcript(&other);
+        assert!(
+            other
+                .apply(&db, Action::Sync(other_raw.as_bytes(), at))
+                .await
+                .is_err()
+        );
+    }
+    session.apply(&db, Action::Hook(&hook, at)).await?;
+    let replay = session
+        .apply(&db, Action::Follow(raw.as_bytes(), at))
+        .await?;
+    assert_eq!((replay.stored, replay.missing, replay.conflicts), (3, 0, 0));
     db.drain().await?;
     let view = db.recall(session.project, Lens::default()).await?;
+    assert!(!serde_json::to_string(&view)?.contains("MapleDB"));
     let fixture = codex_sample::sample("atlas-f1c71002")?;
     let [user, reply, later] = &view.evidence[..] else {
         anyhow::bail!("expected exactly three synthetic messages")
     };
     for (item, expected) in view.evidence.iter().zip(fixture) {
         let source = expected.origin.unwrap();
-        assert!(item.origin.project_id.is_none());
+        assert!(item.origin.project_id.is_none() && item.origin.project.is_none());
+        assert_eq!(item.origin.conversation_id, session.id);
         assert_eq!(item.origin.account_id, source.account_id);
         assert_eq!(item.origin.actor_id, source.actor_id);
         assert_eq!(item.message.role, expected.message.role);
     }
-    assert_eq!(user.origin.account_id, early.evidence[0].origin.account_id);
-    assert_eq!(user.origin.actor_id, early.evidence[0].origin.actor_id);
+    assert_eq!(user.origin.turn_id.as_deref(), Some("turn-1"));
+    assert_eq!(user.origin.message_id, "msg_u01");
     assert_eq!(reply.message.text, "I am Riley.");
     assert_eq!(reply.message.role, Role::Agent);
     assert!(user.origin.account_id.is_some());

@@ -124,6 +124,19 @@ fn recover_one_missing_prompt_after_a_partial_utf8_write() -> Result<()> {
         QUESTION,
     )?;
     s.hook("Stop", "turn-1", "2027-01-02T09:05:00Z", REPLY)?;
+    let signaled = s.processed()?;
+    assert_eq!(signaled["awaiting_transcript"], true);
+    assert_eq!(signaled["evidence"], json!([]));
+    assert!(!signaled.to_string().contains("Cedar"));
+    let snapshot =
+        include_str!("fixtures/codex-lab/baseline.jsonl").replace(" for Project Atlas", "");
+    let end = snapshot.rfind('’').unwrap() + 1;
+    let checkpoint = snapshot.as_bytes()[..end]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .unwrap()
+        + 1;
+    s.intake("sync", &["--at", JAN_3], &snapshot.as_bytes()[..checkpoint])?;
     assert_eq!(s.recall(&[])?["pending"], 2);
     let early = s.processed()?;
     let original = early["evidence"].as_array().unwrap();
@@ -134,20 +147,15 @@ fn recover_one_missing_prompt_after_a_partial_utf8_write() -> Result<()> {
     assert_eq!(answer(&early, "engine")["status"], "open");
     assert_eq!(answer(&early, "suggestion")["status"], "suggested");
 
-    // No hook delivered the second prompt. Stop the first sync halfway
+    // No hook delivered the second prompt. Stop the next sync halfway
     // through its curly apostrophe, then retry from a fresh process.
-    let snapshot =
-        include_str!("fixtures/codex-lab/baseline.jsonl").replace(" for Project Atlas", "");
-    let end = snapshot.rfind('’').unwrap() + 1;
-    let checkpoint = snapshot.as_bytes()[..end]
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .unwrap()
-        + 1;
     let partial = s.intake("sync", &["--at", JAN_4], &snapshot.as_bytes()[..end])?;
     assert_eq!(partial["offset"], checkpoint);
     assert_eq!(s.intake("status", &[], &[])?["offset"], checkpoint);
-    assert_eq!(s.processed()?["evidence"].as_array().unwrap().len(), 2);
+    let incomplete = s.processed()?;
+    assert_eq!(incomplete["awaiting_transcript"], true);
+    assert_eq!(incomplete["evidence"], early["evidence"]);
+    assert_eq!(incomplete["answers"], json!([]));
     let receipt = s.intake("sync", &["--at", JAN_4], snapshot.as_bytes())?;
     assert_eq!(receipt["offset"], snapshot.len());
     let recovered = s.processed()?;
@@ -188,6 +196,8 @@ fn a_recovered_change_blocks_only_the_remaining_step() -> Result<()> {
         id: "fiction-102",
     };
     s.hook("UserPromptSubmit", "one", JAN_3, CHOICE)?;
+    let first = s.header() + &prompt("one", JAN_3, CHOICE);
+    s.intake("sync", &["--at", JAN_3], first.as_bytes())?;
     s.processed()?;
     gm(
         &[
@@ -223,9 +233,8 @@ fn a_recovered_change_blocks_only_the_remaining_step() -> Result<()> {
 
     // The write exists in the transcript, but only the interrupt arrived.
     s.hook("Interrupt", "two", JAN_4, "")?;
-    let transcript = s.header()
-        + &prompt("one", JAN_3, CHOICE)
-        + &prompt("two", JAN_4, "We changed the database to BirchDB.");
+    assert!(resume()?["next_step"].is_null());
+    let transcript = first + &prompt("two", JAN_4, "We changed the database to BirchDB.");
     s.intake("sync", &["--at", JAN_5], transcript.as_bytes())?;
     let waiting = resume()?;
     assert!(waiting["next_step"].is_null());
@@ -251,13 +260,15 @@ fn pause_and_forget_survive_late_hooks_and_transcript_replay() -> Result<()> {
     };
     let private = "We chose AlderDB as the database.";
     s.hook("UserPromptSubmit", "one", JAN_3, CHOICE)?;
+    let first = s.header() + &prompt("one", JAN_3, CHOICE);
+    s.intake("sync", &["--at", JAN_3], first.as_bytes())?;
     let before = s.processed()?;
     assert!(before["summary"].to_string().contains("FernDB"));
     let id = before["evidence"][0]["source_id"].as_str().unwrap();
     s.intake("pause", &[], &[])?;
     assert_eq!(s.intake("status", &[], &[])?["paused"], true);
     // No hook arrived while paused. Catch-up must skip that interval too.
-    let paused = s.header() + &prompt("one", JAN_3, CHOICE) + &prompt("two", JAN_4, private);
+    let paused = first + &prompt("two", JAN_4, private);
     let resumed = s.intake("resume", &["--at", JAN_4], paused.as_bytes())?;
     assert_eq!(resumed["paused"], false);
     s.hook("UserPromptSubmit", "two", JAN_5, private)?;
@@ -267,9 +278,23 @@ fn pause_and_forget_survive_late_hooks_and_transcript_replay() -> Result<()> {
     assert!(!visible.to_string().contains("AlderDB"));
     assert_eq!(answer(&visible, "language")["value"], "Rust");
 
-    s.intake("forget", &["--source-id", id], &[])?;
+    let receipt = s.intake("forget", &["--source-id", id], &[])?;
+    assert_eq!(receipt["forgotten"], 1);
     s.intake("sync", &["--at", JAN_5], later.as_bytes())?;
     s.hook("UserPromptSubmit", "one", JAN_5, CHOICE)?;
+    // The assistant's answer first arrives after forgetting. It cannot be
+    // admitted as an independent copy of the now-hidden prompt.
+    let echo = "Your earlier choice was FernDB.";
+    s.hook("Stop", "one", JAN_5, echo)?;
+    let reply = json!({"timestamp":JAN_5, "type":"response_item","payload":{
+        "type":"message","role":"assistant","phase":"final_answer","id":"answer-one",
+        "turn_id":"one", "content":[{"type":"output_text","text":echo}]
+    }});
+    let delayed = format!("{later}{reply}\n");
+    let state = s.intake("sync", &["--at", JAN_5], delayed.as_bytes())?;
+    assert_eq!(state["stored"], 1);
+    assert_eq!(state["forgotten"], 1);
+    assert_eq!(state["missing"], 0);
     let now = s.processed()?;
     assert_eq!(now["evidence"].as_array().unwrap().len(), 1);
     assert_eq!(answer(&now, "language")["value"], "Rust");
@@ -305,6 +330,8 @@ fn identical_turns_in_different_conversations_keep_distinct_origins() -> Result<
             !receipt.to_string().contains("FernDB"),
             "receipt echoed the prompt"
         );
+        let file = session.header() + &prompt("same-turn", JAN_3, CHOICE);
+        session.intake("sync", &["--at", JAN_3], file.as_bytes())?;
     }
     // Identical words do not prove these messages are copies. A retry of
     // the first message, however, must not create a third original.
@@ -350,8 +377,14 @@ fn a_background_hook_has_no_conversation_output_and_ignores_the_supplied_path() 
         )?;
         assert_eq!(result, json!({}));
     }
-    assert_eq!(s.intake("status", &[], &[])?["stored"], 1);
+    let state = s.intake("status", &[], &[])?;
+    assert_eq!(state["hook_mode"], "signal");
+    assert_eq!(state["stored"], 0);
+    assert_eq!(state["missing"], 1);
     assert!(s.intake("status", &["--hook-output"], &[]).is_err());
+    assert!(!s.processed()?.to_string().contains("FernDB"));
+    let file = s.header() + &prompt("one", JAN_3, CHOICE);
+    s.intake("sync", &["--at", JAN_3], file.as_bytes())?;
     assert_eq!(answer(&s.processed()?, "database")["value"], "FernDB");
     Ok(())
 }

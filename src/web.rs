@@ -67,9 +67,16 @@ struct Demo {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Revoke {
+struct SourceCommand {
     project: String,
     source_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trace {
+    project: Option<String>,
+    query: Option<String>,
+    source_id: Option<String>,
 }
 
 async fn projects(State(db): State<Store>) -> Reply {
@@ -94,8 +101,31 @@ async fn recall(State(db): State<Store>, input: Body<Read>) -> Reply {
             .await?,
     ))
 }
-async fn revoke(State(db): State<Store>, input: Body<Revoke>) -> Reply {
-    let Revoke { project, source_id } = input?.0;
+async fn trace(State(db): State<Store>, input: Body<Trace>) -> Reply {
+    let Trace {
+        project,
+        query,
+        source_id,
+    } = input?.0;
+    Ok(Json(
+        db.trace_memory(project.as_deref(), query.as_deref(), source_id.as_deref())
+            .await?,
+    ))
+}
+async fn forget(State(db): State<Store>, input: Body<SourceCommand>) -> Reply {
+    let SourceCommand { project, source_id } = input?.0;
+    Ok(Json(
+        json!({"changed":db.forget(&project, &source_id).await?}),
+    ))
+}
+async fn restore(State(db): State<Store>, input: Body<SourceCommand>) -> Reply {
+    let SourceCommand { project, source_id } = input?.0;
+    Ok(Json(
+        json!({"changed":db.restore(&project, &source_id).await?}),
+    ))
+}
+async fn revoke(State(db): State<Store>, input: Body<SourceCommand>) -> Reply {
+    let SourceCommand { project, source_id } = input?.0;
     if !db.revoke(&project, &source_id).await? {
         return Err(anyhow::Error::from(LabError::Unavailable).into());
     }
@@ -166,6 +196,9 @@ pub async fn serve(db: Store, port: u16) -> Result<()> {
         .route("/api/demo", post(start_project))
         .route("/api/capture", post(capture))
         .route("/api/recall", post(recall))
+        .route("/api/trace", post(trace))
+        .route("/api/forget", post(forget))
+        .route("/api/restore", post(restore))
         .route("/api/revoke", post(revoke))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(addr.port(), local_only))

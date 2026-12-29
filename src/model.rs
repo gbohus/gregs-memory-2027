@@ -168,6 +168,9 @@ pub struct Snapshot {
     /// Some dialogue was intentionally excluded. Absence cannot prove a negative.
     #[serde(default)]
     pub excluded: bool,
+    /// A visible earlier choice has ended. Its replacement is unavailable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded_keys: Vec<String>,
     pub summary: Vec<SummaryLine>,
     pub answers: Vec<Answer>,
     pub evidence: Vec<Evidence>,
@@ -184,4 +187,24 @@ pub struct SummaryLine {
 pub struct SourceRef {
     pub source_id: String,
     pub revision: i32,
+}
+
+/// Directed relationship within one project and one decision key.
+/// One utterance can replace a database choice and leave the language alone.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ClaimLink {
+    pub key: String,
+    pub from: SourceRef,
+    pub to: SourceRef,
+    pub reason: LinkReason,
+    pub effective_on: NaiveDate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkReason {
+    Revision,
+    Change,
+    Correction,
+    Resolution,
 }

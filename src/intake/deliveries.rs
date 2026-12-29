@@ -6,7 +6,7 @@ use crate::{
     model::{Capture, Message, Origin, Role},
     store::{insert_source, valid_id},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use chrono::{DateTime, Datelike, Utc};
 use tokio_postgres::{Transaction, types::Json};
 use uuid::Uuid;
@@ -27,7 +27,6 @@ struct Delivery {
     sent: Option<DateTime<Utc>>,
     text: String,
     observed: DateTime<Utc>,
-    from_snapshot: bool,
 }
 
 impl Session<'_> {
@@ -57,7 +56,6 @@ impl Session<'_> {
         cursor: &Cursor,
         event: Event,
         at: DateTime<Utc>,
-        from_snapshot: bool,
     ) -> Result<()> {
         ensure!((1..=9999).contains(&at.year()), "Unsupported receipt date");
         // A stop or interruption can be the first event we receive. Until
@@ -118,7 +116,6 @@ impl Session<'_> {
                 native: native_id,
                 sent: sent_at,
                 observed: at,
-                from_snapshot,
             },
         };
         let part = d.part;
@@ -130,9 +127,14 @@ impl Session<'_> {
                 &[&self.id, &turn, &part.key()],
             )
             .await?;
+        // A transcript can reveal exclusions even for a previously admitted
+        // legacy hook, including one currently forgotten or paused.
+        if !privacy::permitted(&d.text) {
+            return self.exclude(tx, turn, part, at).await;
+        }
         let stored = if let Some(row) = &slot {
             match row.try_get::<_, &str>(0)? {
-                "stored" => true,
+                "stored" | "forgotten" => true,
                 "missing" => false,
                 _ => return Ok(()),
             }
@@ -144,28 +146,12 @@ impl Session<'_> {
             return self.mark(tx, turn, part, "paused", at).await;
         }
         if !stored && let Some(cutoff) = cursor.resume_after {
-            // Delayed hooks carry no original timestamp. After a pause they
-            // can wake recovery, but cannot establish which side of it they came from.
+            // Undated records cannot establish which side of a pause they came from.
             match d.sent {
                 Some(sent) if sent > cutoff => {}
                 Some(_) => return self.mark(tx, turn, part, "paused", at).await,
                 None => return self.mark(tx, turn, part, "missing", at).await,
             }
-        }
-        if !privacy::permitted(&d.text) {
-            if from_snapshot {
-                return self.exclude(tx, turn, part, at).await;
-            }
-            if let Some(row) = &slot
-                && stored
-            {
-                return Err(super::Mismatch {
-                    source_id: row.try_get(1)?,
-                    on: at.date_naive(),
-                }
-                .into());
-            }
-            return self.mark(tx, turn, part, "filtered", at).await;
         }
         if let Some(time) = d.sent {
             ensure!(
@@ -191,7 +177,8 @@ impl Session<'_> {
             // the user's text. Never save an orphan reply as an independent source.
             let prompt = tx
                 .query_opt(
-                    "SELECT CASE WHEN o.revoked_at IS NOT NULL THEN 'withdrawn' ELSE s.state END,
+                    "SELECT CASE WHEN o.revoked_at IS NOT NULL
+                        THEN 'withdrawn' ELSE s.state END,
                         l.location->>'sent_at'
                 FROM gm.intake_slots s
                 LEFT JOIN gm.origins o ON o.project=$3 AND o.source_id=s.source_id
@@ -203,6 +190,9 @@ impl Session<'_> {
                 .await?;
             let permitted = match prompt.as_ref().map(|r| r.get::<_, &str>(0)) {
                 Some("stored") => true,
+                // A matching duplicate may check an existing parked reply.
+                // Never admit a new reply to a dormant prompt.
+                Some("forgotten") if stored => true,
                 Some("missing") | None => false,
                 _ => return self.mark(tx, turn, part, "filtered", at).await,
             };
@@ -285,7 +275,8 @@ impl Session<'_> {
         let row=tx.query_opt("SELECT l.location, s.body=$3, s.learned_on, s.said_on FROM gm.sources s
             JOIN gm.origins o USING(project,source_id)
             JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
-            WHERE s.project=$1 AND s.source_id=$2 AND s.revision=1 AND o.revoked_at IS NULL FOR UPDATE OF o",
+            WHERE s.project=$1 AND s.source_id=$2 AND s.revision=1
+              AND o.revoked_at IS NULL FOR UPDATE OF o",
             &[&self.project,&source,&d.text]).await?;
         let Some(row) = row else { return Ok(()) };
         let Json(mut origin): Json<Origin> = row.try_get(0)?;
@@ -302,9 +293,6 @@ impl Session<'_> {
                 on: day,
             }
             .into());
-        }
-        if !d.from_snapshot {
-            return Ok(());
         }
         ensure!(
             day >= learned,
@@ -323,7 +311,7 @@ impl Session<'_> {
                     Part::Prompt => ("Riley", Role::Lead),
                     Part::Answer => ("Assistant", Role::Agent),
                 };
-                insert_source(
+                crate::store::correct_intake_date(
                     tx,
                     &Capture {
                         request_id: format!("{source}-date"),
@@ -360,9 +348,9 @@ impl Session<'_> {
         Ok(())
     }
 
-    // An original transcript can reveal an attachment or sensitive field
-    // that a text-only hook omitted. Remove any provisional copy and, for a
-    // prompt, its potentially revealing reply. Retain the exclusion on replay.
+    // A legacy hook could omit an attachment or sensitive passage. Hide the
+    // entire affected source, including replies to an excluded prompt, even
+    // if forgotten. Preserve the original content, identity and receipts.
     async fn exclude(
         &self,
         tx: &Transaction<'_>,
@@ -370,72 +358,146 @@ impl Session<'_> {
         part: Part,
         at: DateTime<Utc>,
     ) -> Result<()> {
-        self.remove_text(tx, turn, part == Part::Prompt, "filtered")
+        let whole_turn = part == Part::Prompt;
+        let changed = tx
+            .execute(
+                "UPDATE gm.origins o SET revoked_at=clock_timestamp()
+             FROM gm.intake_slots s
+             WHERE s.session_id=$1 AND s.turn_id=$2 AND ($3 OR s.part='answer')
+               AND o.project=$4 AND o.source_id=s.source_id AND o.revoked_at IS NULL",
+                &[&self.id, &turn, &whole_turn, &self.project],
+            )
             .await?;
+        tx.execute(
+            "UPDATE gm.intake_slots SET state='filtered',conflict_since=NULL
+             WHERE session_id=$1 AND turn_id=$2 AND ($3 OR part='answer')
+               AND state IN ('stored','forgotten','missing')",
+            &[&self.id, &turn, &whole_turn],
+        )
+        .await?;
+        if changed > 0 {
+            crate::graph::refresh(tx, self.project).await?;
+        }
         self.mark(tx, turn, part, "filtered", at).await
     }
 
-    // Forget a simulated turn and its reply. Keep opaque receipt IDs only.
-    // No operation here affects Codex originals, exports or prior backups.
     pub(super) async fn forget(&self, tx: &Transaction<'_>, source: &str) -> Result<()> {
         valid_id(source)?;
-        let turn: String = tx
-            .query_opt(
-                "SELECT turn_id FROM gm.intake_slots
-            WHERE session_id=$1 AND source_id=$2",
+        ensure!(
+            tx.query_opt(
+                "SELECT 1 FROM gm.intake_slots
+                 WHERE session_id=$1 AND source_id=$2 AND state IN ('stored','forgotten')",
                 &[&self.id, &source],
             )
             .await?
-            .context("Source unavailable for this session")?
-            .try_get(0)?;
-        self.remove_text(tx, &turn, true, "forgotten").await
+            .is_some(),
+            "Source unavailable for this session"
+        );
+        crate::retention::set_forgotten(tx, self.project, source, true).await?;
+        Ok(())
     }
+}
 
-    async fn remove_text(
-        &self,
-        tx: &Transaction<'_>,
-        turn: &str,
-        include_prompt: bool,
-        state: &str,
-    ) -> Result<()> {
-        let ids = tx
-            .query(
-                "SELECT source_id FROM gm.intake_slots
-             WHERE session_id=$1 AND turn_id=$2 AND state='stored'
-               AND ($3 OR part='answer') FOR UPDATE",
-                &[&self.id, &turn, &include_prompt],
-            )
-            .await?;
-        for row in ids {
-            let id: &str = row.try_get(0)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{intake::Action, model::Lens, store::Store};
+    use serde_json::json;
+
+    #[tokio::test]
+    #[ignore = "requires scripts/lab test"]
+    async fn a_late_exclusion_revokes_both_legacy_sources_without_losing_lineage() -> Result<()> {
+        ensure!(std::env::var("GM_DATABASE")?.starts_with("gm27_test_"));
+        let db = Store::connect().await?;
+        db.init().await?;
+        let mut client = db.client().await?;
+        let at: DateTime<Utc> = "2027-01-05T12:00:00Z".parse()?;
+        for forgotten in [false, true] {
+            let id = format!("fiction-legacy-{forgotten}");
+            let project = format!("sim-legacy-{forgotten}");
+            let session = Session {
+                id: &id,
+                project: &project,
+                projectless: false,
+            };
+            // Reproduce a pre-upgrade pair with no native ID or original time.
+            let tx = client.transaction().await?;
             tx.execute(
-                "UPDATE gm.intake_slots SET state=$2, conflict_since=NULL,
-                 source_id=CASE WHEN $2='forgotten' THEN source_id END WHERE source_id=$1",
-                &[&id, &state],
+                "INSERT INTO gm.intake_sessions(session_id,project,projectless,hook_mode)
+                 VALUES($1,$2,false,'hook')",
+                &[&id, &project],
             )
             .await?;
-            let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&self.project, &id];
-            tx.execute(
-                "UPDATE gm.origins SET revoked_at=COALESCE(revoked_at,clock_timestamp()),
-                speaker='Removed' WHERE project=$1 AND source_id=$2",
-                params,
-            )
-            .await?;
-            tx.execute(
-                "DELETE FROM gm.requests WHERE project=$1 AND source_id=$2",
-                params,
-            )
-            .await?;
-            tx.execute(
-                "DELETE FROM gm.locations WHERE project=$1 AND source_id=$2",
-                params,
-            )
-            .await?;
-            tx.execute(
-                "DELETE FROM gm.sources WHERE project=$1 AND source_id=$2",
-                params,
-            )
-            .await?;
+            for (part, text) in [
+                (Part::Prompt, "I chose BirchDB."),
+                (Part::Answer, "BirchDB confirmed."),
+            ] {
+                session
+                    .add(
+                        &tx,
+                        &Delivery {
+                            turn: "turn-1".into(),
+                            part,
+                            native: None,
+                            sent: None,
+                            text: text.into(),
+                            observed: at,
+                        },
+                    )
+                    .await?;
+            }
+            tx.commit().await?;
+            db.drain().await?;
+            let evidence = db.recall(&project, Lens::default()).await?.evidence;
+            assert_eq!(evidence.len(), 2);
+            if forgotten {
+                session
+                    .apply(&db, Action::Forget(&evidence[0].message.source_id))
+                    .await?;
+            }
+            let signal = json!({"hook_event_name":"UserPromptSubmit","session_id":id,
+                "cwd":"/demo/Atlas","turn_id":"turn-1","prompt":"Different words."})
+            .to_string();
+            let upgraded = session
+                .apply(&db, Action::Signal(signal.as_bytes(), at))
+                .await?;
+            assert_eq!(upgraded.hook_mode.as_deref(), Some("signal"));
+            assert_eq!(upgraded.conflicts, 0);
+            let header = json!({"type":"session_meta","payload":{"id":id,"thread_source":"user",
+                "cwd":"/demo/Atlas","originator":"Codex Desktop"}});
+            let mixed = json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"I chose BirchDB."},{"type":"input_image"}],
+                "internal_chat_message_metadata_passthrough":{"turn_id":"turn-1","content_item_kinds":["text","image"]}}});
+            let original = format!("{header}\n{mixed}\n");
+            for action in [
+                Action::Follow(original.as_bytes(), at),
+                Action::Hook(signal.as_bytes(), at),
+            ] {
+                let status = session.apply(&db, action).await?;
+                assert_eq!(
+                    (status.stored, status.forgotten, status.filtered),
+                    (0, 0, 2)
+                );
+            }
+            assert!(
+                db.recall(&project, Lens::default())
+                    .await?
+                    .evidence
+                    .is_empty()
+            );
+            for item in evidence {
+                let source = &item.message.source_id;
+                assert!(db.restore(&project, source).await.is_err());
+                client.query_one(
+                    "SELECT 1 FROM gm.sources s JOIN gm.requests r USING(project,source_id,revision)
+                     JOIN gm.origins o USING(project,source_id)
+                     JOIN gm.locations l ON l.project=s.project AND l.source_id=s.source_id
+                     JOIN gm.intake_slots k ON k.source_id=s.source_id
+                     WHERE s.project=$1 AND s.source_id=$2 AND s.body=$3 AND k.state='filtered'
+                       AND o.revoked_at IS NOT NULL AND l.location->>'message_id'=$4",
+                    &[&project,source,&item.message.text,&item.origin.message_id]
+                ).await?;
+            }
         }
         Ok(())
     }

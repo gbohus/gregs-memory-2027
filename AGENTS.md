@@ -1,6 +1,6 @@
 # Greg’s Memory 2027
 
-Build a new personal memory service for local Codex sessions on Greg’s Mac. On December 29, 2026, Greg chose Rust and PostgreSQL. A fresh Codex session should find permitted evidence without prompting, explain what changed and continue the right work once. The memory engine, model, retrieval extensions, retention period and live rollout remain open.
+Build a new personal memory service for local Codex sessions on Greg’s Mac. On December 29, 2026, Greg chose Rust and PostgreSQL. A fresh Codex session should find permitted evidence without prompting, explain what changed and continue the right work once. The memory engine, model, retrieval extensions and live rollout remain open.
 
 Greg chose Model Context Protocol (MCP) as the agent connection on December 29, 2026. One personal memory spans all permitted work by default, including conversations without a project. Project filters are optional. Apply a choice only within its stated scope even when it is discovered elsewhere. Preserve app, account, workspace, project, conversation, author, message and revision when known for future reader roles. A speaker’s role describes their authority over a claim. It grants no read access. Connecting an agent does not activate capture.
 
@@ -12,7 +12,13 @@ Greg wants automatic capture across all local Codex conversations, including con
 
 On December 29, 2026, Greg decided the original dialogue layer may retain screened user prompts and final assistant replies. Exclude credentials, internal instructions, private reasoning, tool logs, attachments and content that cannot be screened reliably. Check the entire message before storing any part. Keep exclusions out of derived summaries and claims. Live collection stays off during testing.
 
+On December 29, 2026, Greg made retention a hard rule. Never delete an accepted memory. Forgetting lowers its relevance and can be reversed. A later question can uncover the original as history. Every superseded claim points to the newer claim or revision that replaced it. Keep the source, scope, effective date and when the change became known. A matching topic, replay or restoration of an older source cannot override a later decision. Removing read access blocks future lookups, including history. It leaves the record intact.
+
 Greg sets outcomes and boundaries. The engineering agent owns routine choices, implementation, independent review and verification. Raise material changes in behavior, privacy, scope, cost or authority one at a time, with a recommendation. The optional lab UI is for inspecting behavior. Use code for routine testing.
+
+## Use the local lab reader
+
+On an isolated connection to the fictional lab, ask `recall` for current evidence. Use `trace_memory` only to revisit a specific old topic, find a parked idea or follow a replacement. A history search is read-only. Use `review_work` for unfinished work without a known ID and `resume_task` to check the right task in its original scope. Distinguish work paused for review from work completed. The tools grant no permission to take action. Do not use lab answers for real decisions.
 
 ## Choose a skill by the question
 

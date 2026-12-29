@@ -54,7 +54,7 @@ enum Command {
         /// Fictional receipt time (UTC) for hook, signal, sync or resume.
         #[arg(long)]
         at: Option<DateTime<Utc>>,
-        /// For forget, remove the source's entire fictional turn from the lab.
+        /// For forget, park the whole fictional turn without deleting it.
         #[arg(long)]
         source_id: Option<String>,
     },
@@ -84,6 +84,40 @@ enum Command {
         project: String,
         #[arg(long)]
         source_id: String,
+    },
+    /// Park a memory outside ordinary recall without deleting it.
+    Forget {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        source_id: String,
+    },
+    /// Resume considering a dormant memory. Later decisions still apply.
+    Restore {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        source_id: String,
+    },
+    /// Revisit a specific topic or citation, including past and dormant claims.
+    Trace {
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(
+            long,
+            required_unless_present = "source_id",
+            conflicts_with = "source_id"
+        )]
+        query: Option<String>,
+        #[arg(long, requires = "project")]
+        source_id: Option<String>,
+    },
+    /// Find unfinished tasks and recheck their dependencies without writing.
+    ReviewWork {
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Connect an agent via read-only MCP over stdio. Optionally bind one project.
     Mcp {
@@ -121,7 +155,7 @@ enum Command {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum IntakeCommand {
-    /// Compare direct capture of screened fictional hook text.
+    /// Compatibility alias for a metadata-only signal.
     Hook,
     /// Record only turn metadata until the original transcript is available.
     Signal,
@@ -218,6 +252,24 @@ async fn main() -> Result<()> {
             }
         }
         Command::Projects => json!({"projects":db.projects().await?}),
+        Command::ReviewWork { project, cursor } => json!(
+            db.review_work(project.as_deref(), cursor.as_deref())
+                .await?
+        ),
+        Command::Forget { project, source_id } => {
+            json!({"forgotten":true,"changed":db.forget(&project,&source_id).await?})
+        }
+        Command::Restore { project, source_id } => {
+            json!({"restored":true,"changed":db.restore(&project,&source_id).await?})
+        }
+        Command::Trace {
+            project,
+            query,
+            source_id,
+        } => {
+            db.trace_memory(project.as_deref(), query.as_deref(), source_id.as_deref())
+                .await?
+        }
         Command::Plan {
             project,
             task,

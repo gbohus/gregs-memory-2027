@@ -146,7 +146,7 @@ async fn scan(db: &Store, root: PathBuf, at: DateTime<Utc>) -> Result<()> {
                         let _ = client
                             .execute(
                                 "UPDATE gm.intake_sessions SET partial=true, partial_since=$2
-                             WHERE session_id=$1 AND hook_mode='signal' AND NOT partial",
+                             WHERE session_id=$1 AND hook_mode IN ('hook','signal') AND NOT partial",
                                 &[&id, &at.date_naive()],
                             )
                             .await;

@@ -1,5 +1,5 @@
-//! Check committed table contents, including JSON claims, independently of recall.
-//! This covers logical deletion only. It cannot inspect old pages, WAL or backups.
+//! Distinguish excluded input from accepted history that has been forgotten.
+//! Inspect committed rows independently of what an ordinary reader can recall.
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use greg_memory::{
@@ -101,9 +101,49 @@ async fn setup() -> Result<(Store, Client)> {
     Ok((db, reader))
 }
 
+// Only visibility may change. Compare every accepted field, including the
+// original words, speaker, native IDs, revisions, timestamps, claims and receipts.
+async fn accepted_turn(
+    reader: &Client,
+    session: &Session<'_>,
+    forgotten: bool,
+) -> Result<Vec<Value>> {
+    let rows = reader.query(
+        "SELECT jsonb_build_object(
+            'speaker', to_jsonb(o)-'forgotten_at', 'source', to_jsonb(s), 'history', to_jsonb(h),
+            'receipt', to_jsonb(r), 'origin', to_jsonb(l), 'slot', to_jsonb(i)-'state'
+         ) AS admitted, o.forgotten_at IS NOT NULL AS forgotten,
+            o.revoked_at IS NOT NULL AS revoked, i.state,
+            (SELECT count(*) FROM gm.memory_events e
+             WHERE e.project=o.project AND e.source_id=o.source_id AND e.action='forgotten') AS events
+         FROM gm.origins o JOIN gm.sources s USING (project,source_id)
+         JOIN gm.requests r USING (project,source_id,revision)
+         JOIN gm.claim_history h ON (h.project,h.source_id,h.revision,h.extractor_version)
+            = (s.project,s.source_id,s.revision,s.extractor_version) AND h.claims=s.claims
+         JOIN gm.locations l ON l.project=o.project AND l.source_id=o.source_id AND l.revision IS NULL
+         JOIN gm.intake_slots i ON i.source_id=o.source_id
+         WHERE o.project=$1 AND i.session_id=$2 AND i.turn_id='turn-1'
+         ORDER BY i.part,s.revision,r.request_id",
+        &[&session.project, &session.id],
+    ).await?;
+    assert_eq!(rows.len(), 2, "expected the original prompt and reply");
+    let mut admitted = Vec::new();
+    for row in rows {
+        assert_eq!(row.try_get::<_, bool>("forgotten")?, forgotten);
+        assert!(!row.try_get::<_, bool>("revoked")?);
+        assert_eq!(row.try_get::<_, i64>("events")?, i64::from(forgotten));
+        assert_eq!(
+            row.try_get::<_, &str>("state")?,
+            if forgotten { "forgotten" } else { "stored" }
+        );
+        admitted.push(row.try_get("admitted")?);
+    }
+    Ok(admitted)
+}
+
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
-async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay() -> Result<()> {
+async fn forgetting_keeps_originals_but_exclusions_never_enter_storage() -> Result<()> {
     let (db, reader) = setup().await?;
     let session = Session {
         id: "fiction-retention",
@@ -135,34 +175,56 @@ async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay()
         .iter()
         .find(|e| e.claims.iter().any(|claim| claim.value == chosen))
         .context("the accepted decision must have a stored claim")?;
-    check_rows(&reader, &MARKERS, &[chosen, reply, kept]).await?;
+    let answer = before
+        .evidence
+        .iter()
+        .find(|e| e.message.text == reply)
+        .context("missing accepted reply")?;
+    let admitted = [chosen, reply, kept];
+    let originals = accepted_turn(&reader, &session, false).await?;
+    check_rows(&reader, &MARKERS, &admitted).await?;
 
     let forgotten = session
         .apply(&db, Action::Forget(&source.message.source_id))
         .await?;
     assert_eq!((forgotten.stored, forgotten.forgotten), (2, 2));
-    check_rows(&reader, &MARKERS, &[kept]).await?;
+    assert_eq!(accepted_turn(&reader, &session, true).await?, originals);
+    let visible = db.recall(session.project, Lens::default()).await?;
+    assert_eq!(visible.evidence.len(), 2);
+    assert!(
+        visible
+            .evidence
+            .iter()
+            .all(|e| e.origin.turn_id.as_deref() == Some("other"))
+    );
+    assert!(visible.answers.is_empty() && visible.summary.is_empty());
+    check_rows(&reader, &MARKERS, &admitted).await?;
     db.init().await?;
+    // Retrying through the other half of the turn must preserve both
+    // receipts and record only the original visibility change.
+    session
+        .apply(&db, Action::Forget(&answer.message.source_id))
+        .await?;
     session.apply(&db, sync).await?;
-    check_rows(&reader, &MARKERS, &[kept]).await?;
+    assert_eq!(accepted_turn(&reader, &session, true).await?, originals);
     // Retry before pausing to ensure a resume cutoff cannot mask resurrection.
     for raw in turn.iter().chain(&filtered) {
         session.apply(&db, Action::Hook(raw, at)).await?;
-        check_rows(&reader, &MARKERS, &[kept]).await?;
+        check_rows(&reader, &MARKERS, &admitted).await?;
     }
     session.apply(&db, Action::Pause).await?;
     for raw in &during_pause {
         session.apply(&db, Action::Hook(raw, at)).await?;
-        check_rows(&reader, &MARKERS, &[kept]).await?;
+        check_rows(&reader, &MARKERS, &admitted).await?;
     }
     let complete = snapshot + &transcript_pair("quiet", paused, skipped, at);
     session
         .apply(&db, Action::Resume(complete.as_bytes(), at))
         .await?;
-    check_rows(&reader, &MARKERS, &[kept]).await?;
+    check_rows(&reader, &MARKERS, &admitted).await?;
     for raw in &during_pause {
         session.apply(&db, Action::Hook(raw, at)).await?;
-        check_rows(&reader, &MARKERS, &[kept]).await?;
+        check_rows(&reader, &MARKERS, &admitted).await?;
     }
     let after = session
         .apply(&db, Action::Sync(complete.as_bytes(), at))
@@ -172,7 +234,51 @@ async fn exclusions_and_forgotten_dialogue_stay_out_of_all_live_rows_on_replay()
         (2, 2, 2, 2)
     );
     db.drain().await?;
-    check_rows(&reader, &MARKERS, &[kept]).await
+    check_rows(&reader, &MARKERS, &admitted).await?;
+    assert_eq!(accepted_turn(&reader, &session, true).await?, originals);
+    let fresh = Store::connect().await?;
+    let day = Some(at.date_naive());
+    let personal = fresh.recall_all(Lens::default()).await?;
+    let projected = personal
+        .iter()
+        .find(|v| v.project == session.project)
+        .context("the other turn should remain available to personal recall")?;
+    assert_eq!(projected.evidence, visible.evidence);
+    assert!(projected.answers.is_empty() && projected.summary.is_empty());
+    for lens in [
+        Lens::default(),
+        Lens {
+            as_of: day,
+            known_by: None,
+        },
+        Lens {
+            as_of: None,
+            known_by: day,
+        },
+    ] {
+        let view = fresh.recall(session.project, lens).await?;
+        let rendered = serde_json::to_string(&view)?;
+        assert_eq!(view.evidence.len(), 2);
+        assert!(rendered.contains(kept));
+        for marker in [
+            chosen,
+            reply,
+            private,
+            echo,
+            paused,
+            skipped,
+            &source.message.source_id,
+            &answer.message.source_id,
+            &source.origin.message_id,
+            &answer.origin.message_id,
+        ] {
+            assert!(
+                !rendered.contains(marker),
+                "hidden material appeared in recall"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -207,10 +313,12 @@ async fn signals_keep_text_out_of_storage_until_a_permitted_transcript_arrives()
     );
     check_rows(&reader, &markers, &[]).await?;
 
-    // A separate connection using the direct hook mode cannot fill this gap.
+    // The older hook spelling has the same signal-only behavior on another connection.
     let other = Store::connect().await?;
     for raw in &signals {
-        assert!(session.apply(&other, Action::Hook(raw, at)).await.is_err());
+        let state = session.apply(&other, Action::Hook(raw, at)).await?;
+        assert_eq!(state.hook_mode.as_deref(), Some("signal"));
+        assert_eq!((state.stored, state.missing), (0, 2));
         check_rows(&reader, &markers, &[]).await?;
     }
     let mut user = transcript_prompt("mixed", &prompt, at);

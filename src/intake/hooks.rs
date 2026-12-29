@@ -1,5 +1,5 @@
-//! Decode a single synthetic Codex event. The caller supplies the trusted
-//! session identity. A transcript path in an event never selects a file.
+//! Decode a single synthetic Codex notification. The transcript path never
+//! selects a file, and no message content leaves this parser.
 use super::{Event, Part};
 use crate::store::valid_id;
 use anyhow::{Result, anyhow, bail, ensure};
@@ -49,30 +49,19 @@ pub(super) fn parse(raw: &[u8], session: &str, cwd: &str) -> Result<Event> {
     );
     let turn = hook.turn_id;
     valid_id(&turn)?;
-    let (part, text) = match hook.hook_event_name.as_str() {
+    // A hook can omit attachments and other excluded content. Even an
+    // apparently complete reply must wait for its original transcript.
+    let part = match hook.hook_event_name.as_str() {
         "UserPromptSubmit"
             if hook.last_assistant_message.is_none() && hook.stop_hook_active.is_none() =>
         {
-            (
-                Part::Prompt,
-                hook.prompt.ok_or_else(|| anyhow!("Missing prompt"))?,
-            )
+            ensure!(
+                hook.prompt.is_some_and(|text| !text.trim().is_empty()),
+                "Missing hook prompt"
+            );
+            Part::Prompt
         }
-        "Stop" if hook.prompt.is_none() => {
-            // A continued turn may emit several Stop events. Defer uncertain
-            // answers to recovery instead of storing an intermediate reply.
-            match hook.last_assistant_message.flatten() {
-                Some(text) if hook.stop_hook_active != Some(true) && !text.trim().is_empty() => {
-                    (Part::Answer, text)
-                }
-                _ => {
-                    return Ok(Event::Missing {
-                        turn,
-                        part: Part::Answer,
-                    });
-                }
-            }
-        }
+        "Stop" if hook.prompt.is_none() => Part::Answer,
         "Interrupt"
             if hook.prompt.is_none()
                 && hook.last_assistant_message.is_none()
@@ -82,14 +71,7 @@ pub(super) fn parse(raw: &[u8], session: &str, cwd: &str) -> Result<Event> {
         }
         _ => bail!("Unsupported or ambiguous Codex hook"),
     };
-    ensure!(!text.trim().is_empty(), "Empty hook message");
-    Ok(Event::Message {
-        turn,
-        part,
-        text,
-        native_id: None,
-        sent_at: None,
-    })
+    Ok(Event::Missing { turn, part })
 }
 
 #[cfg(test)]
@@ -113,19 +95,19 @@ mod tests {
     }
 
     #[test]
-    fn hooks_preserve_exact_dialogue_without_inventing_native_ids_or_times() -> Result<()> {
+    fn even_complete_hook_text_becomes_only_a_turn_signal() -> Result<()> {
         let mut question = envelope("UserPromptSubmit");
         question["prompt"] = json!("  Should we try Cedar?\n");
-        assert!(matches!(decode(question)?, Event::Message {
-            turn, part: Part::Prompt, text, native_id: None, sent_at: None,
-        } if turn == "turn-7" && text == "  Should we try Cedar?\n"));
+        assert!(matches!(decode(question)?, Event::Missing {
+            turn, part: Part::Prompt
+        } if turn == "turn-7"));
         let mut reply = envelope("Stop");
         reply["stop_hook_active"] = json!(false);
         reply["last_assistant_message"] = json!("I’d try Cedar.");
         reply["transcript_path"] = Value::Null;
-        assert!(matches!(decode(reply)?, Event::Message {
-            turn, part: Part::Answer, text, native_id: None, sent_at: None,
-        } if turn == "turn-7" && text == "I’d try Cedar."));
+        assert!(matches!(decode(reply)?, Event::Missing {
+            turn, part: Part::Answer
+        } if turn == "turn-7"));
         Ok(())
     }
 

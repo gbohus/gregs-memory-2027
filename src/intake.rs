@@ -63,6 +63,7 @@ pub struct Session<'a> {
 
 #[derive(Clone, Copy)]
 pub enum Action<'a> {
+    /// Compatibility alias for Signal. Hooks never supply evidence.
     Hook(&'a [u8], DateTime<Utc>),
     /// Signal a gap. The permitted message body must come from a transcript.
     Signal(&'a [u8], DateTime<Utc>),
@@ -173,35 +174,26 @@ impl Session<'_> {
             _ => None,
         };
         let mut hook_mode: Option<String> = row.try_get(6)?;
-        let requested = match action {
-            Action::Hook(..) => Some("hook"),
-            Action::Signal(..) | Action::Follow(..) => Some("signal"),
-            _ => None,
-        };
-        if let Some(mode) = requested {
-            if let Some(prior) = &hook_mode {
-                ensure!(prior == mode, "Use one hook mode per fictional session");
-            } else {
-                tx.execute(
-                    "UPDATE gm.intake_sessions SET hook_mode=$2 WHERE session_id=$1",
-                    &[&self.id, &mode],
-                )
-                .await?;
-                hook_mode = Some(mode.into());
-            }
+        // Upgrade legacy text-bearing hook sessions under the same lock.
+        // Both command names now accept only signals on the intake path.
+        if matches!(
+            action,
+            Action::Hook(..) | Action::Signal(..) | Action::Follow(..)
+        ) && hook_mode.as_deref() != Some("signal")
+        {
+            tx.execute(
+                "UPDATE gm.intake_sessions SET hook_mode='signal' WHERE session_id=$1",
+                &[&self.id],
+            )
+            .await?;
+            hook_mode = Some("signal".into());
         }
         tx.batch_execute("SAVEPOINT incoming").await?;
         let outcome: Result<()> = async {
             match action {
                 Action::Hook(bytes, at) | Action::Signal(bytes, at) => {
-                    let signal = matches!(action, Action::Signal(..));
-                    let mut event = hooks::parse(bytes, self.id, self.cwd())?;
-                    if signal && let Event::Message { turn, part, .. } = event {
-                        // A text-only event cannot reveal an omitted attachment.
-                        // Record only the missing turn, even when the words look safe.
-                        event = Event::Missing { turn, part };
-                    }
-                    self.apply_event(&tx, &state, event, at, false).await?;
+                    let event = hooks::parse(bytes, self.id, self.cwd())?;
+                    self.apply_event(&tx, &state, event, at).await?;
                 }
                 Action::Sync(bytes, at) | Action::Follow(bytes, at) | Action::Resume(bytes, at) => {
                     let resuming = matches!(action, Action::Resume(..));
@@ -234,7 +226,7 @@ impl Session<'_> {
                 tx.batch_execute("ROLLBACK TO SAVEPOINT incoming").await?;
                 tx.execute(
                     "UPDATE gm.intake_slots SET conflict_since=COALESCE(conflict_since,$3)
-                    WHERE session_id=$1 AND source_id=$2 AND state='stored'",
+                    WHERE session_id=$1 AND source_id=$2 AND state IN ('stored','forgotten')",
                     &[&self.id, &mismatch.source_id, &mismatch.on],
                 )
                 .await?;
@@ -326,8 +318,8 @@ impl Session<'_> {
         if state.partial && bytes.len() == state.offset {
             return Ok(());
         }
-        // A late hook can dispute a turn already behind the cursor. Recheck
-        // only disputed messages, and only within the verified original bytes.
+        // A legacy hook or repeated delivery can dispute an earlier turn.
+        // Recheck only disputed messages within the verified original bytes.
         // The normal path still parses just the suffix.
         if state.offset > 0 && !state.paused {
             let disputed = tx
@@ -351,7 +343,7 @@ impl Session<'_> {
                     if let Event::Message { turn, part, .. } = &event
                         && turns.contains(&(turn.as_str(), part.key()))
                     {
-                        self.apply_event(tx, state, event, at, true).await?;
+                        self.apply_event(tx, state, event, at).await?;
                     }
                 }
             }
@@ -370,7 +362,7 @@ impl Session<'_> {
                 state.offset == 0,
                 &mut state.active_turn,
             )?;
-            self.apply_event(tx, state, event, at, true).await?;
+            self.apply_event(tx, state, event, at).await?;
             digest.update(chunk);
             state.offset += chunk.len();
         }

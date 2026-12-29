@@ -54,6 +54,19 @@
       </div>
     </section>
     <p id="scope-note" hidden>Each decision keeps its original scope. Inspect a group to trace its evidence or make changes.</p>
+    <details id="trace">
+      <summary><svg aria-hidden="true"><use href="#icon-clock"/></svg>Search history<svg aria-hidden="true"><use href="#icon-down"/></svg></summary>
+      <form id="trace-form" role="search" aria-label="Source history">
+        <label for="trace-query" class="sr">Words from a message, speaker or conversation</label>
+        <input id="trace-query" type="search" required autocomplete="off" placeholder="Message, speaker or conversation" aria-describedby="trace-hint">
+        <button class="outline">Search</button>
+        <button id="trace-clear" type="button" class="outline">Clear</button>
+      </form>
+      <p class="meta" id="trace-hint">Search exact text across all dates, including dormant sources. Reading history leaves recall unchanged.</p>
+      <p id="trace-status" role="status" tabindex="-1"></p>
+      <ol id="trace-results"></ol>
+    </details>
+    <p id="retention-status" role="status" tabindex="-1"></p>
     <div id="error" class="notice" role="alert" hidden>
       <span></span><button id="retry" class="outline">Try again</button>
     </div>
@@ -126,13 +139,13 @@
 
   <dialog id="restriction" aria-labelledby="restriction-title">
     <form id="restrict-form">
-      <h2 id="restriction-title">Restrict this source?</h2>
+      <h2 id="restriction-title">Permanently remove access?</h2>
       <p id="restriction-description"></p>
-      <p>All revisions will disappear from recall, including historical views. This action cannot be undone in the lab.</p>
+      <p>All revisions will disappear from recall and history. The lab cannot restore access. Choose Forget instead if you want to bring this source back later.</p>
       <p class="failure" role="alert"></p>
       <div class="actions">
         <button type="button" class="outline" data-close autofocus>Cancel</button>
-        <button class="danger">Restrict source</button>
+        <button class="danger">Remove access</button>
       </div>
     </form>
   </dialog>

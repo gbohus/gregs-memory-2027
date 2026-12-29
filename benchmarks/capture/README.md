@@ -1,6 +1,8 @@
-# How soon can another reader use a saved decision?
+# Archived timing of direct hook capture
 
-This local experiment checks whether waking the Rust worker at commit speeds up recall while keeping the capture command responsive. Both builds use the same PostgreSQL listener, durable queue and three-second fallback check. The polling control omits only `tx.batch_execute("NOTIFY gm_pending").await?;` in a temporary copy of `src/store.rs`.
+**These timings apply only to [commit 2265d47](https://github.com/gbohus/gregs-memory-2027/commit/2265d47983a895cf4496ea2d80b78f19e5a7ded3).** A hook then supplied prompt text directly. Today both `intake hook` and `intake signal` record only metadata. A decision must wait for a screened transcript. Use the [transcript recovery benchmark](../follow/README.md) to measure that path.
+
+This experiment checked whether waking the Rust worker at commit sped up recall while keeping capture responsive. Both builds used the same PostgreSQL listener, durable queue and three-second fallback check. The polling control omitted just the notification in a temporary copy of `src/store.rs`.
 
 ## December 29, 2026 results
 
@@ -17,12 +19,14 @@ This local experiment checks whether waking the Rust worker at commit speeds up 
 
 ## Reproduce
 
-Run from the repository root with the local lab running, the Rust toolchain on your path and the locked dependencies already cached by a lab build.
+Use a separate checkout of `2265d47` with its own private lab and fictional inputs. Put the Rust toolchain and PostgreSQL tools on your path. The current runner checks the build input digest before opening the lab and stops if the inputs differ.
 
 ```sh
-./scripts/lab status
+./scripts/lab start
+./scripts/lab gm init
 python3 benchmarks/capture/measure.py --smoke
 python3 benchmarks/capture/measure.py > /tmp/gm27-wakeup.json
+./scripts/lab stop
 ```
 
 The runner copies only build inputs and cached crates.io dependencies to a temporary directory. It builds both debug binaries offline, allocates a new disposable database through `scripts/lab` for each round and removes it after the worker exits. It reads no Codex conversations. Standard output contains numeric results. The input digest, versions and progress go to standard error. The short smoke run checks wiring only.

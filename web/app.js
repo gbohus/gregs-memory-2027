@@ -5,6 +5,11 @@ const knownBy = byId("known-by");
 const messages = byId("messages");
 const answers = byId("answers");
 const status = byId("status");
+const trace = byId("trace");
+const traceQuery = byId("trace-query");
+const traceStatus = byId("trace-status");
+const traceResults = byId("trace-results");
+const retentionStatus = byId("retention-status");
 const allWork = "All work";
 const dateFormat = new Intl.DateTimeFormat("en-US", {
   month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
@@ -17,6 +22,7 @@ const filtered = () => Boolean(asOf.value || knownBy.value);
 
 let snapshot, selectedKey, activeSource, poll, retryCapture;
 let generation = 0;
+let traceGeneration = 0;
 let writing = false;
 
 function element(tag, className, text) {
@@ -73,6 +79,8 @@ function identifiers(origin, item) {
     list.append(element("dt", "", label), entry);
   }
   field("App", origin.app);
+  if (origin.account_id) field("Account", origin.account_id);
+  if (origin.actor_id) field("Author ID", origin.actor_id);
   field("Workspace", origin.workspace, origin.workspace_id);
   field("Project", origin.project || "No project", origin.project_id);
   field("Conversation", origin.conversation, origin.conversation_id);
@@ -84,7 +92,7 @@ function identifiers(origin, item) {
     field("Source ID", item.source_id);
     field("Revision", item.revision);
     field("Said on", formatDate(item.said_on));
-    field("Learned on", formatDate(item.learned_on));
+    if (item.learned_on) field("Learned on", formatDate(item.learned_on));
   }
   return list;
 }
@@ -133,6 +141,125 @@ async function api(name, data) {
   return body;
 }
 
+function historyButton(label, item, handler) {
+  const button = element("button", "history-link", label);
+  button.type = "button";
+  button.setAttribute("aria-label", label + " · " + item.project + " · " + stamp(item));
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function clearTrace() {
+  traceGeneration++;
+  traceResults.replaceChildren();
+  traceStatus.textContent = "";
+}
+
+function traceSource(scope, source) {
+  return searchHistory({ project: scope, source_id: source.source_id }, source);
+}
+
+function traceRow(item) {
+  const row = element("li", "trace-match");
+  const heading = element("div", "meta");
+  heading.append(element("strong", "", item.project), reference(item),
+    element("span", "", item.speaker + " · " + title(item.role) + " · " + formatDate(item.said_on)));
+  if (item.dormant) heading.append(element("strong", "state", "Dormant · history only"));
+  row.append(heading, element("p", "utterance", item.text));
+  if (item.origin) row.append(sourcePath(item.origin), sourceDetails(item));
+  for (const [links, direction, label] of [
+    [item.superseded_by, "to", "Replaced by"], [item.supersedes, "from", "Replaces"],
+  ]) {
+    for (const link of links || []) {
+      const target = link[direction];
+      const line = element("div", "history-actions");
+      line.append(element("span", "", title(link.key) + " · " + title(link.reason) +
+        (link.effective_on ? " · Effective " + formatDate(link.effective_on) : "")),
+        historyButton(label + " " + stamp(target), item, () => traceSource(item.project, target)));
+      row.append(line);
+    }
+  }
+  if (item.incomplete) row.append(element("p", "state", "Partial history. Recheck before relying on this answer."));
+  for (const answer of item.current) {
+    row.append(element("p", "current-answer", "Current answer · " + title(answer.key) + " · " + title(answer.status) +
+      (answer.value ? " · " + answer.value : "")));
+  }
+  if (!project.value) {
+    row.append(historyButton(item.dormant ? "Inspect to restore" : "Inspect project", item, async () => {
+      await inspect(item.project);
+      if (snapshot?.project === item.project) await traceSource(item.project, item);
+    }));
+  } else if (item.dormant) {
+    const controls = element("div", "history-actions");
+    controls.append(historyButton("Restore", item, () => setDormant(item, false)),
+      element("span", "meta", (item.project.startsWith("sim-") ? "Restore both sides of this turn." : "Restore this source.") +
+        " Later decisions still apply."));
+    row.append(controls);
+  }
+  return row;
+}
+
+// History is an explicit lookup, independent of ordinary recall and its dates.
+async function searchHistory(request, target) {
+  if (writing || project.disabled || (project.value && project.value !== request.project)) return;
+  clearTrace();
+  trace.open = true;
+  const current = traceGeneration;
+  traceStatus.textContent = "Searching history…";
+  if (target) traceStatus.focus();
+  try {
+    const result = await api("trace", request);
+    if (current !== traceGeneration) return;
+    if (result.matches.some(item => (request.project && item.project !== request.project) ||
+      (request.source_id && item.source_id !== request.source_id))) {
+      throw new Error("The source changed. Search again.");
+    }
+    const rows = result.matches.map(traceRow);
+    const count = rows.length;
+    traceStatus.textContent = (count ? count + (count === 1 ? " result" : " results") : "No visible matches") +
+      " in " + (request.project || allWork) + (request.source_id ? " · " + request.source_id : "") +
+      (result.more ? ". Partial results. Narrow your search." : "");
+    traceResults.append(...rows);
+    if (target) {
+      const row = rows[result.matches.findIndex(item => item.revision === target.revision)];
+      if (row) {
+        row.tabIndex = -1;
+        row.focus();
+      } else {
+        traceStatus.textContent += ". The linked revision is unavailable in these results.";
+      }
+    }
+  } catch (error) {
+    if (current === traceGeneration) traceStatus.textContent = error.message;
+  }
+}
+
+async function setDormant(item, dormant) {
+  if (writing || !project.value || project.value !== item.project || snapshot?.project !== item.project) return;
+  if (dormant ? filtered() || !snapshot.evidence.some(source => stamp(source) === stamp(item)) : !item.dormant) return;
+  writing = true;
+  byId("workspace").inert = trace.inert = byId("new-scenario").disabled = true;
+  clearTimeout(poll);
+  generation++;
+  clearTrace();
+  retentionStatus.textContent = "Updating recall…";
+  try {
+    const result = await api(dormant ? "forget" : "restore", { project: item.project, source_id: item.source_id });
+    if (project.value !== item.project) return;
+    retentionStatus.textContent = result.changed === false ? "No change needed." : dormant
+      ? "Kept in history and hidden from recall." : "Restored to recall. Later decisions still apply.";
+    if (dormant) retentionStatus.append(historyButton("Show in history", item, () => traceSource(item.project, item)));
+  } catch (error) {
+    if (project.value === item.project) retentionStatus.textContent = error.message;
+  } finally {
+    writing = false;
+    byId("workspace").inert = trace.inert = byId("new-scenario").disabled = false;
+    clearView();
+    if (project.value === item.project) retentionStatus.focus();
+    await recall();
+  }
+}
+
 function drawMessages(view, rows) {
   if (!view.evidence.length) {
     rows.append(element("li", "empty", view.pending
@@ -169,13 +296,24 @@ function drawMessages(view, rows) {
     edit.disabled = fromIntake || filtered() || view.pending > 0;
     if (edit.disabled) edit.title = fromIntake ? "Use the original synthetic stream to make changes"
       : filtered() ? "Choose Latest to edit" : "Waiting for the latest revision";
-    tools.append(edit, action("restrict", "Restrict source " + item.source_id, () => {
+    tools.append(edit, action("restrict", "Permanently remove access to " + item.source_id, () => {
       activeSource = item;
       byId("restriction-description").textContent =
         "Remove access to " + item.speaker + "’s message " + item.source_id + " in " + item.project + "?";
       openDialog("restriction");
     }));
     row.append(tools);
+    // Only offer Forget when this source can also be found through history.
+    if (!item.claims.length || item.claims.some(claim => claim.kind !== "inference")) {
+      const controls = element("div", "history-actions");
+      controls.append(historyButton("History", item, () => traceSource(item.project, item)));
+      if (!filtered()) {
+        controls.append(historyButton("Forget", item, () => setDormant(item, true)));
+        controls.append(element("span", "meta", view.project.startsWith("sim-")
+          ? "Keep both sides of this turn in history only." : "Keep in history only."));
+      }
+      body.append(controls);
+    }
   }
 }
 
@@ -305,10 +443,14 @@ function drawAnswers(view, list, rows) {
       : pending
       ? "Updates are processing in the background."
       : "Some messages could not be processed.")));
-  } else if (!view.answers.length) {
+  } else if (!view.answers.length && !view.superseded_keys?.length) {
     list.append(element("p", "empty", filtered()
       ? "No answers for these dates. Choose Latest to see all available evidence."
       : "There are no supported answers in the visible conversation."));
+  }
+  if (view.superseded_keys?.length) {
+    list.append(element("p", "notice", "Earlier choices no longer apply to " +
+      view.superseded_keys.map(title).join(", ") + ". No replacement is visible."));
   }
   const visible = project.value ? null : new Map(view.evidence.map(item => [stamp(item), item]));
   for (const answer of view.answers) {
@@ -387,6 +529,7 @@ function drawWorkspace() {
 }
 
 function clearView() {
+  clearTrace();
   snapshot = null;
   answers.replaceChildren();
   messages.replaceChildren();
@@ -425,6 +568,7 @@ async function recall() {
       byId("announcement").textContent = "The source is no longer available at this revision.";
     }
     if (JSON.stringify(snapshot) !== JSON.stringify(result)) {
+      if (snapshot) clearTrace();
       snapshot = result;
       drawWorkspace();
     }
@@ -440,6 +584,8 @@ async function recall() {
 }
 
 function chooseProject(id) {
+  retentionStatus.textContent = traceQuery.value = "";
+  trace.open = false;
   if (![...project.options].some(item => item.value === id)) project.add(new Option(id, id));
   project.value = id;
   const parts = id.match(/^(.+)-([0-9a-f]{8})$/);
@@ -589,7 +735,7 @@ onSubmit("message-form", async () => {
 onSubmit("restrict-form", async () => {
   if (!project.value || activeSource?.project !== project.value) throw new Error("Inspect the original project first.");
   await api("revoke", { project: project.value, source_id: activeSource.source_id });
-  return "Source restricted across all dates.";
+  return "Access removed permanently from recall and history.";
 });
 
 for (const button of document.querySelectorAll("[data-close]")) {
@@ -607,7 +753,35 @@ byId("said").addEventListener("change", () => { byId("learned").min = byId("said
 byId("new-scenario").addEventListener("click", () => openDialog("scenario"));
 byId("explain-dates").addEventListener("click", () => byId("date-help").showModal());
 byId("add-message").addEventListener("click", () => openEditor());
-byId("refresh").addEventListener("click", recall);
+byId("trace-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const query = traceQuery.value.trim();
+  const size = new TextEncoder().encode(query).length;
+  if (size < 3 || size > 256 || /\p{Cc}/u.test(query)) {
+    clearTrace();
+    traceStatus.textContent = "Enter 3 to 256 bytes of text without control characters.";
+    return;
+  }
+  return searchHistory(project.value ? { project: project.value, query } : { query });
+});
+byId("trace-clear").addEventListener("click", () => {
+  clearTrace();
+  traceQuery.value = "";
+  traceQuery.focus();
+});
+traceQuery.addEventListener("input", clearTrace);
+trace.addEventListener("toggle", () => {
+  if (!trace.open) {
+    clearTrace();
+    traceQuery.value = "";
+  }
+});
+function refresh() {
+  clearTrace();
+  retentionStatus.textContent = "";
+  return recall();
+}
+byId("refresh").addEventListener("click", refresh);
 byId("retry").addEventListener("click", () => project.disabled ? start() : recall());
 project.addEventListener("change", () => inspect(project.value));
 for (const input of [asOf, knownBy]) {
@@ -621,5 +795,5 @@ byId("latest").addEventListener("click", () => {
   clearView();
   recall();
 });
-window.addEventListener("focus", () => { if (!project.disabled) recall(); });
+window.addEventListener("focus", () => { if (!project.disabled) refresh(); });
 start();

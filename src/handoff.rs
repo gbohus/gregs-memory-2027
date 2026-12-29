@@ -3,7 +3,7 @@
 use crate::{
     extract::extract,
     model::{Answer, Evidence, Kind, Lens, Message, Role, Snapshot, SourceRef, Status},
-    resolve::resolve,
+    resolve::resolve_visible,
     store::{LabError, Store, snapshot, valid_id},
 };
 use anyhow::Result;
@@ -31,8 +31,19 @@ pub enum Review {
     Incomplete,
 }
 
+/// Without an explicit state, a null next step can look like missing data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Ready,
+    Processing,
+    PausedForReview,
+    Complete,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Handoff {
+    pub state: TaskState,
     pub project: String,
     pub task_id: String,
     pub planned_at: DateTime<Utc>,
@@ -41,6 +52,25 @@ pub struct Handoff {
     pub review: BTreeMap<String, Review>,
     pub next_step: Option<String>,
     pub current: Vec<Answer>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkPage {
+    pub tasks: Vec<WorkItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// Discovery exposes progress and holds. Retrieve evidence by resuming the task.
+#[derive(Debug, Serialize)]
+pub struct WorkItem {
+    pub state: TaskState,
+    pub project: String,
+    pub task_id: String,
+    pub completed_count: usize,
+    pub remaining_count: usize,
+    pub review: BTreeMap<String, Review>,
+    pub next_step: Option<String>,
 }
 
 /// A task ID may have a different meaning in each project. Even the last
@@ -77,9 +107,14 @@ fn coverage(s: &Snapshot) -> BTreeSet<SourceRef> {
 // A restricted project cannot prove a negative. Never return details about
 // a hidden row, even when the restriction came after the original check.
 async fn full_coverage(tx: &Transaction<'_>, project: &str) -> Result<bool> {
-    Ok(tx.query_one(
-        "SELECT NOT EXISTS (SELECT FROM gm.origins WHERE project=$1 AND revoked_at IS NOT NULL)",
-        &[&project]).await?.try_get(0)?)
+    Ok(tx
+        .query_one(
+            "SELECT NOT EXISTS (SELECT FROM gm.origins WHERE project=$1
+             AND (revoked_at IS NOT NULL OR forgotten_at IS NOT NULL))",
+            &[&project],
+        )
+        .await?
+        .try_get(0)?)
 }
 
 // Paused and filtered slots survive replay. A new user prompt could change
@@ -139,7 +174,8 @@ async fn independent_answers(
     }
     // A stored decision may itself be coupled to another choice ("because
     // of our database"). Check its original wording before separating them.
-    let mut ready = resolve(&s.evidence, &s.lens);
+    let endings = crate::graph::endings(tx, &s.project, &s.lens).await?;
+    let (mut ready, _) = resolve_visible(&s.evidence, &s.lens, &endings);
     if ready.iter().any(|a| a.status == Status::Conflict) {
         return Ok(vec![]);
     }
@@ -166,7 +202,8 @@ async fn independent_answers(
         "SELECT s.source_id, s.body, s.said_on, s.learned_on, o.speaker, l.location
          FROM gm.sources s JOIN gm.origins o USING(project,source_id)
          JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
-         WHERE s.project=$1 AND s.state='pending' AND o.revoked_at IS NULL AND o.role='lead'
+         WHERE s.project=$1 AND s.state='pending' AND o.role='lead'
+           AND o.revoked_at IS NULL AND o.forgotten_at IS NULL
            AND s.revision=1 AND NOT EXISTS (SELECT FROM gm.sources r
               WHERE (r.project,r.source_id)=(s.project,s.source_id) AND r.revision<>1)
          LIMIT 3", &[&s.project]).await?;
@@ -204,7 +241,7 @@ async fn independent_answers(
         }
         trial.push(candidate);
     }
-    let mut projected = resolve(&trial, &s.lens);
+    let (mut projected, _) = resolve_visible(&trial, &s.lens, &endings);
     if projected.iter().any(|a| a.status == Status::Conflict) {
         return Ok(vec![]);
     }
@@ -333,6 +370,80 @@ impl Store {
         let view = read_task(&tx, project, task, &snap).await?;
         tx.commit().await?;
         Ok(view)
+    }
+
+    /// Review unfinished tasks against the same evidence and receipts as resume.
+    pub async fn review_work(
+        &self,
+        project: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<WorkPage> {
+        const PAGE_SIZE: usize = 20;
+        if let Some(id) = project {
+            valid_id(id)?;
+        }
+        let (after_project, after_task) = if let Some(cursor) = cursor {
+            let (id, task) = cursor
+                .split_once(':')
+                .ok_or(LabError::Invalid("Invalid work cursor."))?;
+            valid_id(id)?;
+            valid_id(task)?;
+            if project.is_some_and(|scope| scope != id) {
+                return Err(LabError::Invalid("Cursor does not match this project.").into());
+            }
+            (id, task)
+        } else {
+            ("", "")
+        };
+        let mut db = self.client().await?;
+        let tx = db
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let rows = tx
+            .query(
+                "SELECT t.project,t.task_id FROM gm.tasks t
+                 WHERE ($1::text IS NULL OR t.project=$1)
+                   AND (t.project,t.task_id)>($2,$3)
+                   AND cardinality(t.steps) > (
+                       SELECT count(*) FROM gm.completed_steps c
+                       WHERE (c.project,c.task_id)=(t.project,t.task_id) AND c.step=ANY(t.steps))
+                 ORDER BY t.project,t.task_id LIMIT $4",
+                &[
+                    &project,
+                    &after_project,
+                    &after_task,
+                    &((PAGE_SIZE + 1) as i64),
+                ],
+            )
+            .await?;
+        let page = &rows[..rows.len().min(PAGE_SIZE)];
+        let mut tasks = Vec::with_capacity(page.len());
+        for group in page.chunk_by(|a, b| a.get::<_, &str>(0) == b.get::<_, &str>(0)) {
+            let id = group[0].try_get(0)?;
+            let snap = snapshot(&tx, id, Lens::default()).await?;
+            for row in group {
+                let view = read_task(&tx, id, row.try_get(1)?, &snap).await?;
+                tasks.push(WorkItem {
+                    state: view.state,
+                    project: view.project,
+                    task_id: view.task_id,
+                    completed_count: view.completed.len(),
+                    remaining_count: view.remaining.len(),
+                    review: view.review,
+                    next_step: view.next_step,
+                });
+            }
+        }
+        tx.commit().await?;
+        let next_cursor = if rows.len() > PAGE_SIZE {
+            tasks.last().map(|t| format!("{}:{}", t.project, t.task_id))
+        } else {
+            None
+        };
+        Ok(WorkPage { tasks, next_cursor })
     }
 
     /// Look up a task without guessing a project. The list of candidates and
@@ -486,12 +597,24 @@ async fn read_task(
             )
         })
         .collect();
-    let next_step = if review.values().all(|v| *v == Review::Unchanged) {
-        remaining.first().cloned()
+    let state = if remaining.is_empty() {
+        TaskState::Complete
+    } else if review.values().all(|v| *v == Review::Unchanged) {
+        TaskState::Ready
+    } else if review
+        .values()
+        .all(|v| matches!(v, Review::Unchanged | Review::Processing))
+    {
+        TaskState::Processing
     } else {
-        None
+        TaskState::PausedForReview
     };
+    let next_step = remaining
+        .first()
+        .filter(|_| state == TaskState::Ready)
+        .cloned();
     Ok(Handoff {
+        state,
         project: project.into(),
         task_id: task.into(),
         planned_at: row.try_get(2)?,

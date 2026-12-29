@@ -64,20 +64,27 @@ async fn twenty_mixed_deliveries_converge_on_one_original() -> Result<()> {
     for index in 0..20 {
         let (db, s, barrier) = (db.clone(), s.clone(), barrier.clone());
         writers.spawn(async move {
-            let live = hook(&s, CHOICE);
+            // Hook text is untrusted, even if it arrives before every snapshot.
+            let live = hook(&s, OTHER);
             let file = snapshot(&s, CHOICE);
-            let action = if index % 2 == 0 {
+            let signal = index % 2 == 0;
+            let action = if signal {
                 Action::Hook(&live, at())
             } else {
                 Action::Sync(file.as_bytes(), at())
             };
             barrier.wait().await;
-            s.apply(&db, action).await
+            s.apply(&db, action).await.map(|state| (signal, state))
         });
     }
     let mut acknowledged = 0;
     while let Some(result) = writers.join_next().await {
-        assert_eq!(result??.stored, 1);
+        let (signal, state) = result??;
+        if signal && state.stored == 0 {
+            assert_eq!((state.missing, state.offset), (1, 0));
+        } else {
+            assert_eq!((state.stored, state.missing), (1, 0));
+        }
         acknowledged += 1;
     }
     assert_eq!(acknowledged, 20);
@@ -102,31 +109,27 @@ async fn twenty_mixed_deliveries_converge_on_one_original() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
-async fn conflicting_hook_or_snapshot_cannot_rewrite_a_turn() -> Result<()> {
+async fn misleading_signal_text_before_and_after_admission_has_no_authority() -> Result<()> {
     let (db, s) = setup("sim-conflict", "fiction-conflict").await?;
-    s.apply(&db, Action::Hook(&hook(&s, CHOICE), at())).await?;
+    let altered = hook(&s, OTHER);
+    let pending = s.apply(&db, Action::Hook(&altered, at())).await?;
+    assert_eq!((pending.stored, pending.missing), (0, 1));
+    db.drain().await?;
+    let waiting = db.recall(s.project, Lens::default()).await?;
+    assert!(waiting.awaiting_transcript && waiting.evidence.is_empty());
+    let file = snapshot(&s, CHOICE);
+    s.apply(&db, Action::Sync(file.as_bytes(), at())).await?;
     db.drain().await?;
     let before = db.recall(s.project, Lens::default()).await?;
     assert_eq!(before.evidence.len(), 1);
-    let altered = hook(&s, OTHER);
-    let file = snapshot(&s, OTHER);
-    for bad in [
-        Action::Hook(&altered, at()),
-        Action::Sync(file.as_bytes(), at()),
-    ] {
-        let error = s.apply(&db, bad).await.unwrap_err();
-        assert!(!format!("{error:#}").contains("LakeDB"));
-        let state = s.apply(&db, Action::Status).await?;
-        assert_eq!((state.stored, state.offset), (1, 0));
-        db.drain().await?;
-        let view = db.recall(s.project, Lens::default()).await?;
-        assert_eq!(view.evidence, before.evidence);
-        assert!(!serde_json::to_string(&view)?.contains("LakeDB"));
-    }
-    // Matching input must still be able to supply the native ID afterwards.
-    let good = snapshot(&s, CHOICE);
-    let state = s.apply(&db, Action::Sync(good.as_bytes(), at())).await?;
-    assert_eq!((state.stored, state.offset), (1, good.len()));
+    assert_eq!(before.evidence[0].message.text, CHOICE);
+    let state = s.apply(&db, Action::Signal(&altered, at())).await?;
+    assert_eq!(
+        (state.stored, state.offset, state.conflicts),
+        (1, file.len(), 0)
+    );
+    db.drain().await?;
+    assert_eq!(db.recall(s.project, Lens::default()).await?, before);
     Ok(())
 }
 
@@ -185,24 +188,26 @@ async fn forgetting_a_turn_wins_against_simultaneous_and_late_replay() -> Result
     .to_string();
     s.apply(&db, Action::Hook(&live, at())).await?;
     s.apply(&db, Action::Hook(stop.as_bytes(), at())).await?;
+    let response = json!({"timestamp":AT, "type":"response_item","payload":{
+        "type":"message","role":"assistant","phase":"final_answer","id":"answer-one",
+        "content":[{"type":"output_text","text":reply}]
+    }});
+    let first = format!("{}{response}\n", snapshot(&s, CHOICE));
+    s.apply(&db, Action::Sync(first.as_bytes(), at())).await?;
     db.drain().await?;
     let before = db.recall(s.project, Lens::default()).await?;
     assert_eq!(before.evidence.len(), 2);
     let source = before
         .evidence
         .iter()
-        .find(|e| e.message.text == CHOICE)
+        .find(|e| e.message.text == reply)
         .unwrap()
         .message
         .source_id
         .clone();
-    let response = json!({"timestamp":AT, "type":"response_item","payload":{
-        "type":"message","role":"assistant","phase":"final_answer","id":"answer-one",
-        "content":[{"type":"output_text","text":reply}]
-    }});
-    let file = format!("{}{response}\n", snapshot(&s, CHOICE));
-    // Neither side has read this snapshot yet. Whichever acquires the session
-    // lock first, forgetting must also remove the answer that quotes the choice.
+    // Replay both records beyond the cursor. Forgetting via the reply's ID
+    // must hide both originals regardless of which transaction runs first.
+    let file = format!("{first}{}{response}\n", prompt("one", CHOICE));
     let barrier = Barrier::new(2);
     let (forgotten, replayed) = tokio::join!(
         async {
@@ -245,18 +250,19 @@ async fn forgetting_a_turn_wins_against_simultaneous_and_late_replay() -> Result
 
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
-async fn an_unchanged_snapshot_rechecks_an_earlier_turn_disputed_by_a_late_hook() -> Result<()> {
+async fn only_a_verified_snapshot_can_clear_a_conflicting_appended_record() -> Result<()> {
     let (db, s) = setup("sim-late", "fiction-late").await?;
     let good = snapshot(&s, CHOICE) + &prompt("two", "We chose Rust for this project.");
     s.apply(&db, Action::Sync(good.as_bytes(), at())).await?;
     db.drain().await?;
     let before = db.recall(s.project, Lens::default()).await?;
-    assert!(
-        s.apply(&db, Action::Hook(&hook(&s, OTHER), at()))
-            .await
-            .is_err()
-    );
-    // Neither a repeated hook nor a rewritten snapshot resolves disagreement.
+    let conflict = good.clone() + &prompt("one", OTHER);
+    let error = s
+        .apply(&db, Action::Sync(conflict.as_bytes(), at()))
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:#}").contains("LakeDB"));
+    // Neither a signal nor a rewritten snapshot resolves disagreement.
     assert_eq!(
         s.apply(&db, Action::Hook(&hook(&s, CHOICE), at()))
             .await?
@@ -270,6 +276,8 @@ async fn an_unchanged_snapshot_rechecks_an_earlier_turn_disputed_by_a_late_hook(
     );
     let held = db.recall(s.project, Lens::default()).await?;
     assert!(held.awaiting_transcript && held.answers.is_empty());
+    assert_eq!(held.evidence, before.evidence);
+    assert!(!serde_json::to_string(&held)?.contains("LakeDB"));
     let verified = s.apply(&db, Action::Sync(good.as_bytes(), at())).await?;
     assert_eq!(
         (verified.conflicts, verified.stored, verified.offset),
