@@ -1,0 +1,84 @@
+{
+  "experiment": "Greg’s Memory 2027. Local PostgreSQL writers",
+  "date": "2026-12-29",
+  "host": {
+    "soc": "Apple M4 Pro",
+    "cores": 14,
+    "ram_gib": 48,
+    "os": "macOS 26.7.3"
+  },
+  "database": {
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on",
+    "server_version": "18.7",
+    "wal_sync_method": "open_datasync",
+    "shared_buffers": "128MB",
+    "max_wal_size": "2GB",
+    "autovacuum": "off",
+    "checkpoint_timeout": "30min",
+    "jit": "off",
+    "python": "3.14.3",
+    "asyncpg": "0.32.0",
+    "machine": "arm64",
+    "max_connections": 48,
+    "data_checksums": "on",
+    "collation": "C",
+    "host": "Private Unix domain socket, TCP disabled",
+    "postgres_source_sha256": "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd"
+  },
+  "candidates": {
+    "rustc": "1.93.1",
+    "profile": "release, single-thread Tokio runtime",
+    "libc": "0.2.192",
+    "serde": "1.0.230",
+    "serde_json": "1.0.157",
+    "tokio": "1.55.1",
+    "tokio-postgres": "0.7.19",
+    "python": "3.14.3, single asyncio event loop",
+    "orjson": "3.13.0",
+    "psycopg_controller": "3.3.11"
+  },
+  "protocol": {
+    "inputs": "Fictional. Each sha is SHA-256 over write.sql and all writer input TSVs in ascending writer order. No model, network, web service or prior project data.",
+    "scoring": "Each attempt records a unique receipt plus evidence deduplicated by source and revision and a revision-guarded current row. Verify receipts, distinct backend IDs, JSON content and every current answer after each trial. Higher version numbers are provided. Exact receipt retry is outside scope.",
+    "rate": "Attempts per second, including duplicate evidence. Warmups excluded. Alternate which client goes first. Median over runs per client. Paired factor is the median Rust/Python ratio within each pair.",
+    "processes": "20 independent processes, one connection each. Time starts at release after verifying 20 blocked INSERTs, stops after all sessions close with 2 ms polling. Quantiles exclude the 20 held requests. CPU is summed across writer processes.",
+    "service": "One process with 20 concurrent connections. Time from earliest request start to last response. All 20 requests overlapped; the activity polling column is a sparse sample. Latency covers client transformation through database acknowledgment. Client peak RSS includes input buffers, timings and startup.",
+    "all": "No database CPU, model cost, cloud latency, retrieval quality, development labor or long-term performance measured."
+  },
+  "batches": {
+    "agents": "20 agents each started a separate deterministic process per trial. Six pairs by case. Each writer handles 600 requests. Their model calls are outside the timed work.",
+    "measured": "12 paired single-service trials per case. Recorded before adding the untimed post-prepare SELECT 1 to both clients.",
+    "confirm": "Repeat of measured after adding SELECT 1. Same input hashes.",
+    "fast": "12 paired single-service transcript trials. Python orjson vs the original Rust serde_json Value.",
+    "typed": "12 paired single-service transcript trials. Python orjson vs typed Rust serde deserialization.",
+    "longer": "Local controller launches 20 distinct processes using the agent protocol for independent and contended. Four pairs per case, 10000 requests per writer."
+  },
+  "excluded": "Warmups and rehearsals including the advisory/table lock interaction before the connection preparation fix. No retry or failure in the measured trials.",
+  "totals": {
+    "checked_receipts": 9536000,
+    "checked_evidence": 7678400,
+    "checked_current": 4871268
+  },
+  "reproduction": "With PostgreSQL bin on PATH and a release build, run python run_local.py NEW_OUTPUT_DIR. Use --quick for a smoke test. Local reproduction launches the same 20 processes without needing 20 agent sessions. It retains the untimed preparation fix in both single-service batches.",
+  "files_sha256": {
+    "schema.sql": "8eb4226a4b30ee3e4dfa513f90fccd91bcce29a91fcd6d959ec0a6d0b5feb6b8",
+    "write.sql": "6e310d81a00bca5da17a7dc75c4395caefe32a5c0ae4768abd0835341fb05f67",
+    "rust/Cargo.lock": "0f768b8bdc7e58528c90973b27bf2ca7825cf4a723585c9753dd157e4210dfec",
+    "requirements.txt": "945485b3871d8f7dba333646c588ffb272905744f78a060bfbdde1b7b2977fa2",
+    "results/server.json": "1088604037bbbcc53f5c191578b94e7b95319cdf0961f17d92c785ef97ec5dc9",
+    "results/trials.csv": "e1b821cd74b10230fb8c9c3f7016d97fc3a7509060ba6cdc4866eae605c242ca",
+    "results/summary.csv": "aa0ce47d58cac4cef208c33f5dcaab958d17c42c51681869cb4c9e295e386880",
+    "results/recheck.json": "f8bd562bb4c9fa99511610af92e8ec8075733831d923d91a6cdfbad5cd7d723f",
+    "results/retry_probe.json": "d3e3bb06cd92fd76e175a5ea7ecd0a5bcf9ac05d065ec6ea9c6ef90f639b17a9",
+    "retry_probe.sql": "63aa14d21a5cc06739d9c0bf86beae681a9da2cd3347ac496b4449716dd29edd"
+  },
+  "verification": {
+    "controls": "14 planted mistakes and two valid controls in test_checks.py. First audit found three gaps in the original offline checker. It now detects duplicate rows and JSON type differences. The database enforces one row per primary key. A separate test protects against differing configurations across paired trials.",
+    "recheck": "After strengthening the verifier, re-created every distinct client, configuration and workload once. 24 trials, 1,166,000 additional receipts. Excluded from performance metrics. The new untimed multiple-source fixture uses distinct source and item identifiers.",
+    "baseline_limit": "The measured SQL returns a duplicate key error on exact receipt retry. A new receipt with different text under the same source revision silently retains the original. The measured scenarios only replay identical evidence with distinct receipt IDs.",
+    "alternative": "retry_probe.sql was exercised separately, without comparing speed. The proposed rule compares JSONB before accepting retries. In one concurrent test, the first successful payload was kept and conflicting submissions got errors. This does not resolve factual authority.",
+    "evidence": "See results/recheck.json and results/retry_probe.json. The 124,800-request smoke run is excluded from all results."
+  }
+}

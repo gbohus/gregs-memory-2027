@@ -1,0 +1,363 @@
+{
+  "faults": [
+    {
+      "initial_client": "rust",
+      "caught": [
+        "stale_current",
+        "lost_receipt",
+        "lost_history",
+        "wrong_json_type"
+      ],
+      "retry_via": "same SQL, psycopg RawCursor",
+      "retry": {
+        "sqlstate": "23505",
+        "constraint": "gm27_attempt_pkey"
+      },
+      "after_retry": {
+        "checked_receipts": 160,
+        "checked_evidence": 16,
+        "checked_current": 8,
+        "writer_backends": 20
+      },
+      "same_source_revision_different_content": {
+        "sql_reply": 1,
+        "original_retained": true,
+        "different_text_stored": false,
+        "receipt_added": true
+      },
+      "distinct_sources_for_one_key": {
+        "checked_receipts": 160,
+        "checked_evidence": 160,
+        "checked_current": 80,
+        "writer_backends": 20
+      }
+    },
+    {
+      "initial_client": "python",
+      "caught": [
+        "stale_current",
+        "lost_receipt",
+        "lost_history",
+        "wrong_json_type"
+      ],
+      "retry_via": "same SQL, psycopg RawCursor",
+      "retry": {
+        "sqlstate": "23505",
+        "constraint": "gm27_attempt_pkey"
+      },
+      "after_retry": {
+        "checked_receipts": 160,
+        "checked_evidence": 16,
+        "checked_current": 8,
+        "writer_backends": 20
+      },
+      "same_source_revision_different_content": {
+        "sql_reply": 1,
+        "original_retained": true,
+        "different_text_stored": false,
+        "receipt_added": true
+      },
+      "distinct_sources_for_one_key": {
+        "checked_receipts": 160,
+        "checked_evidence": 160,
+        "checked_current": 80,
+        "writer_backends": 20
+      }
+    }
+  ],
+  "postgres": "18.7",
+  "distinct_trials": 24,
+  "writers": 20,
+  "validated_receipts": 1166000,
+  "trials": [
+    {
+      "client": "python",
+      "scenario": "contended",
+      "rows_per_writer": 600,
+      "input_sha256": "b5fdc1f573da828188607f97760b8aa99bfea43cc16e846806e808b49b003043",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 12000,
+      "current": 1
+    },
+    {
+      "client": "rust",
+      "scenario": "contended",
+      "rows_per_writer": 600,
+      "input_sha256": "b5fdc1f573da828188607f97760b8aa99bfea43cc16e846806e808b49b003043",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 12000,
+      "current": 1
+    },
+    {
+      "client": "rust",
+      "scenario": "replay",
+      "rows_per_writer": 600,
+      "input_sha256": "1d3804609d086db267b32c8b0e1877be6ab4c4b79a72c7b14805ebe19953c232",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 1200,
+      "current": 600
+    },
+    {
+      "client": "python",
+      "scenario": "replay",
+      "rows_per_writer": 600,
+      "input_sha256": "1d3804609d086db267b32c8b0e1877be6ab4c4b79a72c7b14805ebe19953c232",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 1200,
+      "current": 600
+    },
+    {
+      "client": "python",
+      "scenario": "transcript",
+      "rows_per_writer": 600,
+      "input_sha256": "ca4d28b5ddc7e081fa26e213111f8d1e864da9e1199ab8a3ec6d8c5ba8a03427",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 12000,
+      "current": 12000
+    },
+    {
+      "client": "rust",
+      "scenario": "transcript",
+      "rows_per_writer": 600,
+      "input_sha256": "ca4d28b5ddc7e081fa26e213111f8d1e864da9e1199ab8a3ec6d8c5ba8a03427",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 12000,
+      "current": 12000
+    },
+    {
+      "client": "rust",
+      "scenario": "independent",
+      "rows_per_writer": 600,
+      "input_sha256": "a244576bb08400ecaca19235d1b8e9f1092860b3e1645a169205217d01abb438",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 12000,
+      "current": 12000
+    },
+    {
+      "client": "python",
+      "scenario": "independent",
+      "rows_per_writer": 600,
+      "input_sha256": "a244576bb08400ecaca19235d1b8e9f1092860b3e1645a169205217d01abb438",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 12000,
+      "evidence": 12000,
+      "current": 12000
+    },
+    {
+      "client": "rust",
+      "scenario": "contended",
+      "rows_per_writer": 1000,
+      "input_sha256": "d8a5b5504280cedd5fe9972bf0f309b937ca361fde191662e40cfda829e9f8e3",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 20000,
+      "evidence": 20000,
+      "current": 1
+    },
+    {
+      "client": "python",
+      "scenario": "contended",
+      "rows_per_writer": 1000,
+      "input_sha256": "d8a5b5504280cedd5fe9972bf0f309b937ca361fde191662e40cfda829e9f8e3",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 20000,
+      "evidence": 20000,
+      "current": 1
+    },
+    {
+      "client": "python",
+      "scenario": "replay",
+      "rows_per_writer": 2000,
+      "input_sha256": "468ddad23bc8daadf6775b4c7b6e2939d768263515b419769832d1cf91ed989e",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 40000,
+      "evidence": 4000,
+      "current": 2000
+    },
+    {
+      "client": "rust",
+      "scenario": "replay",
+      "rows_per_writer": 2000,
+      "input_sha256": "468ddad23bc8daadf6775b4c7b6e2939d768263515b419769832d1cf91ed989e",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 40000,
+      "evidence": 4000,
+      "current": 2000
+    },
+    {
+      "client": "rust",
+      "scenario": "transcript",
+      "rows_per_writer": 750,
+      "input_sha256": "5856112215f7afa6d290dbe9298f5bacb483b9c6165e02f20d90cac38b18b68a",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 15000,
+      "evidence": 15000,
+      "current": 15000
+    },
+    {
+      "client": "python",
+      "scenario": "transcript",
+      "rows_per_writer": 750,
+      "input_sha256": "5856112215f7afa6d290dbe9298f5bacb483b9c6165e02f20d90cac38b18b68a",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 15000,
+      "evidence": 15000,
+      "current": 15000
+    },
+    {
+      "client": "python",
+      "scenario": "independent",
+      "rows_per_writer": 1500,
+      "input_sha256": "3c563d33aac951fd157fd3196ebe60d8a47f885dcf928c966842dbcd195782cc",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 30000,
+      "evidence": 30000,
+      "current": 30000
+    },
+    {
+      "client": "rust",
+      "scenario": "independent",
+      "rows_per_writer": 1500,
+      "input_sha256": "3c563d33aac951fd157fd3196ebe60d8a47f885dcf928c966842dbcd195782cc",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 30000,
+      "evidence": 30000,
+      "current": 30000
+    },
+    {
+      "client": "rust",
+      "scenario": "transcript",
+      "rows_per_writer": 750,
+      "input_sha256": "5856112215f7afa6d290dbe9298f5bacb483b9c6165e02f20d90cac38b18b68a",
+      "python_json": "orjson",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 15000,
+      "evidence": 15000,
+      "current": 15000
+    },
+    {
+      "client": "python",
+      "scenario": "transcript",
+      "rows_per_writer": 750,
+      "input_sha256": "5856112215f7afa6d290dbe9298f5bacb483b9c6165e02f20d90cac38b18b68a",
+      "python_json": "orjson",
+      "rust_json": "value",
+      "mode": "service",
+      "receipts": 15000,
+      "evidence": 15000,
+      "current": 15000
+    },
+    {
+      "client": "rust",
+      "scenario": "transcript",
+      "rows_per_writer": 750,
+      "input_sha256": "5856112215f7afa6d290dbe9298f5bacb483b9c6165e02f20d90cac38b18b68a",
+      "python_json": "orjson",
+      "rust_json": "typed",
+      "mode": "service",
+      "receipts": 15000,
+      "evidence": 15000,
+      "current": 15000
+    },
+    {
+      "client": "python",
+      "scenario": "transcript",
+      "rows_per_writer": 750,
+      "input_sha256": "5856112215f7afa6d290dbe9298f5bacb483b9c6165e02f20d90cac38b18b68a",
+      "python_json": "orjson",
+      "rust_json": "typed",
+      "mode": "service",
+      "receipts": 15000,
+      "evidence": 15000,
+      "current": 15000
+    },
+    {
+      "client": "python",
+      "scenario": "contended",
+      "rows_per_writer": 10000,
+      "input_sha256": "e7c418f95026dd1507c0c0f60b875b99e218710454872179a38945ba5cbf467b",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 200000,
+      "evidence": 200000,
+      "current": 1
+    },
+    {
+      "client": "rust",
+      "scenario": "contended",
+      "rows_per_writer": 10000,
+      "input_sha256": "e7c418f95026dd1507c0c0f60b875b99e218710454872179a38945ba5cbf467b",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 200000,
+      "evidence": 200000,
+      "current": 1
+    },
+    {
+      "client": "rust",
+      "scenario": "independent",
+      "rows_per_writer": 10000,
+      "input_sha256": "feca48d4212d4e59abdbef64c6d3af3d4bb1200fa5331e4f48c009d7ed3ab5ef",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 200000,
+      "evidence": 200000,
+      "current": 200000
+    },
+    {
+      "client": "python",
+      "scenario": "independent",
+      "rows_per_writer": 10000,
+      "input_sha256": "feca48d4212d4e59abdbef64c6d3af3d4bb1200fa5331e4f48c009d7ed3ab5ef",
+      "python_json": "stdlib",
+      "rust_json": "value",
+      "mode": "processes",
+      "receipts": 200000,
+      "evidence": 200000,
+      "current": 200000
+    }
+  ],
+  "deadlocks": 0
+}

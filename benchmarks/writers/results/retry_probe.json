@@ -1,0 +1,51 @@
+{
+  "purpose": "Isolated correctness probe, excluded from performance results",
+  "isolation": "read committed",
+  "postgres": "18.7",
+  "clients": [
+    {
+      "client": "rust",
+      "acknowledged_in_client": 4000,
+      "peak_inflight": 20,
+      "exact_retry_acknowledged": true,
+      "rejected": {
+        "changed_request": "P2701",
+        "changed_source": "P2702"
+      },
+      "checked_receipts": 2000,
+      "checked_evidence": 200,
+      "checked_current": 100,
+      "writer_backends": 20
+    },
+    {
+      "client": "python",
+      "acknowledged_in_client": 4000,
+      "peak_inflight": 20,
+      "exact_retry_acknowledged": true,
+      "rejected": {
+        "changed_request": "P2701",
+        "changed_source": "P2702"
+      },
+      "checked_receipts": 2000,
+      "checked_evidence": 200,
+      "checked_current": 100,
+      "writer_backends": 20
+    }
+  ],
+  "identical_request_race": {
+    "backends": 20,
+    "acknowledged": 20,
+    "conflicts": 0,
+    "receipts": 1,
+    "current": 1,
+    "evidence": 1
+  },
+  "two_payloads_same_request_race": {
+    "backends": 20,
+    "acknowledged": 10,
+    "conflicts": 10,
+    "receipts": 1,
+    "current": 1,
+    "evidence": 1
+  }
+}
