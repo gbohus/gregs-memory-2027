@@ -298,10 +298,12 @@ def main(*, mcp_database=LAB):
     serve = commands.add_parser("serve", help="Initialize the schema and run the worker and web UI")
     serve.add_argument("--port", type=int, default=7717)
     commands.add_parser("gm", help="Build and run gm with the remaining arguments", add_help=False)
-    for name, help_text in (("mcp", "Serve prebuilt read-only MCP over standard input and output"),
+    for name, help_text in (("mcp", "Serve prebuilt MCP over standard input and output"),
                             ("mcp-config", "Print a local Codex TOML entry without installing it")):
         client = commands.add_parser(name, help=help_text, allow_abbrev=False)
-        client.add_argument("--project", help="Bind this reader to one project ID")
+        client.add_argument("--project", help="Bind this connection to one project ID")
+        client.add_argument("--allow-write", action="store_true",
+                            help="Enable write_memory in the fictional lab (default is read-only)")
     commands.add_parser("test", help="Run all tests against a fresh disposable database")
     commands.add_parser("enable-reader", help="Set up optional read-only database views once")
     save = commands.add_parser("backup", help="Write a new private archive without overwriting")
@@ -313,6 +315,8 @@ def main(*, mcp_database=LAB):
         return manage(args.action)
     if args.action in ("mcp", "mcp-config"):
         invocation = ["mcp"]
+        if args.allow_write:
+            invocation.append("--allow-write")
         if args.project is not None:
             require(re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", args.project),
                     "Use a project ID of 1 to 96 letters, digits, dots, hyphens or underscores.")

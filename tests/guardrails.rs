@@ -63,6 +63,8 @@ fn scope_and_intent_must_survive_extraction() {
         (Role::Lead, "I'm considering Rust."),
         (Role::Lead, "Most folks say to use Python by default."),
         (Role::Agent, "Always use Python for new services."),
+        (Role::Agent, "PineDB is my final database choice."),
+        (Role::Participant, "PineDB is our final database choice."),
         (
             Role::Participant,
             "Use Rust by default for all new services.",

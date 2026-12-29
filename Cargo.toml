@@ -9,6 +9,12 @@ default-run = "gm"
 name = "gm"
 path = "src/main.rs"
 
+# Keep local builds small. Tests inherit these settings. Debug assertions
+# still run. Override CARGO_PROFILE_DEV_DEBUG for a debugger.
+[profile.dev]
+debug = 0
+incremental = false
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["json"] }

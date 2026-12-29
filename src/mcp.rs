@@ -1,6 +1,7 @@
-//! Read-only MCP stdio for the fictional lab. Personal recall spans projects
+//! MCP stdio for the fictional lab. Personal recall spans projects
 //! unless the operator binds one at startup. Every read rechecks access.
 mod lookup;
+mod write;
 use crate::TraceRequest;
 use crate::handoff::{Handoff, WorkPage, ambiguous_task};
 use crate::model::{Answer, Kind, Lens, Snapshot, Status};
@@ -25,6 +26,9 @@ const INSTRUCTIONS: &str = concat!(
     "When returning structured task status, copy the dependency labels from review verbatim. ",
     "Use state to distinguish work that is ready, processing, paused for review or complete. ",
     "For paused_for_review, name the affected dependency and explain what must be rechecked. ",
+    "For disputed accounts check original evidence, scope, authority, dates and corrections. ",
+    "Continue independent work. If still unresolved, ask just the decision_question from ",
+    "resume_task. Once the user settles it, use their answer without asking again. ",
     "This lab uses a fictional timeline. By default use the latest visible scenario state. ",
     "Apply date filters only for historical questions. The computer's calendar is unrelated. ",
     "Skip unrelated questions. Keep every decision within its stated scope. ",
@@ -64,11 +68,20 @@ fn instructions(bound: bool) -> String {
     format!("{INSTRUCTIONS}{scope}")
 }
 
-pub async fn serve(db: Store, project: Option<String>) -> Result<()> {
+#[derive(Clone, Copy)]
+struct Access<'a> {
+    bound: Option<&'a str>,
+    writer: Option<&'a Store>,
+}
+
+pub async fn serve(db: Store, project: Option<String>, allow_write: bool) -> Result<()> {
     run(
         io::BufReader::new(io::stdin()),
         io::stdout(),
-        project.as_deref(),
+        Access {
+            bound: project.as_deref(),
+            writer: allow_write.then_some(&db),
+        },
         async |scope: Option<&str>, lens| match scope {
             Some(id) => Some(vec![db.recall(id, lens).await.ok()?]),
             None => db.recall_all(lens).await.ok(),
@@ -91,13 +104,13 @@ enum Phase {
 
 struct Session {
     phase: Phase,
-    next_read: Instant,
+    next_call: Instant,
 }
 
 async fn run(
     mut input: impl AsyncBufRead + Unpin,
     mut output: impl AsyncWrite + Unpin,
-    bound: Option<&str>,
+    access: Access<'_>,
     recall: impl AsyncFn(Option<&str>, Lens) -> Option<Vec<Snapshot>>,
     resume: impl AsyncFn(Option<&str>, &str) -> Option<Vec<Handoff>>,
     review: impl AsyncFn(Option<&str>, Option<&str>) -> Option<WorkPage>,
@@ -105,7 +118,7 @@ async fn run(
 ) -> Result<()> {
     let mut session = Session {
         phase: Phase::New,
-        next_read: Instant::now(),
+        next_call: Instant::now(),
     };
     let mut frame = Vec::new();
     let mut oversized = false;
@@ -131,7 +144,7 @@ async fn run(
             let Some(reply) = handle(
                 request,
                 &mut session,
-                bound,
+                access,
                 &recall,
                 &resume,
                 &review,
@@ -165,7 +178,7 @@ fn tool_result(text: &str, failed: bool) -> Value {
     json!({"content":[{"type":"text", "text":text}], "isError":failed})
 }
 
-fn tools(bound: bool) -> Value {
+fn tools(bound: bool, writable: bool) -> Value {
     let task_scope = if bound {
         "Search only the fixed project."
     } else {
@@ -273,6 +286,12 @@ fn tools(bound: bool) -> Value {
             }
         }
     }
+    if writable {
+        tools["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(write::definition(bound));
+    }
     tools
 }
 
@@ -329,13 +348,14 @@ fn for_decision(mut snapshot: Snapshot, choosing_language: bool) -> Snapshot {
 async fn handle(
     request: Value,
     session: &mut Session,
-    bound: Option<&str>,
+    access: Access<'_>,
     recall: &impl AsyncFn(Option<&str>, Lens) -> Option<Vec<Snapshot>>,
     resume: &impl AsyncFn(Option<&str>, &str) -> Option<Vec<Handoff>>,
     review: &impl AsyncFn(Option<&str>, Option<&str>) -> Option<WorkPage>,
     trace: &impl AsyncFn(TraceRequest) -> Option<Value>,
 ) -> Option<Value> {
-    let Session { phase, next_read } = session;
+    let Access { bound, writer } = access;
+    let Session { phase, next_call } = session;
     if request["jsonrpc"] == "2.0"
         && request.get("method").is_none()
         && (request.get("result").is_some() || request.get("error").is_some())
@@ -380,10 +400,14 @@ async fn handle(
                 _ => "2025-11-25",
             };
             *phase = Phase::Negotiated;
+            let mut guidance = instructions(bound.is_some());
+            if writer.is_some() {
+                guidance.push_str(write::GUIDANCE);
+            }
             json!({
                 "protocolVersion":version, "capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"greg-memory","version":env!("CARGO_PKG_VERSION")},
-                "instructions":instructions(bound.is_some())
+                "instructions":guidance
             })
         }
         "initialize" => return Some(error(Some(id), -32600, "Already initialized")),
@@ -391,14 +415,13 @@ async fn handle(
             return Some(error(Some(id), -32002, "Finish initialization first"));
         }
         "tools/list" if params.get("cursor").is_some() => return invalid("Invalid cursor"),
-        "tools/list" => tools(bound.is_some()),
+        "tools/list" => tools(bound.is_some(), writer.is_some()),
         "tools/call" => {
-            if !matches!(
-                params["name"].as_str(),
-                Some("recall" | "resume_task" | "review_work" | "trace_memory")
-            ) {
-                return invalid("Unknown tool");
-            }
+            let write_to = match (params["name"].as_str(), writer) {
+                (Some("recall" | "resume_task" | "review_work" | "trace_memory"), _) => None,
+                (Some("write_memory"), Some(db)) => Some(db),
+                _ => return invalid("Unknown tool"),
+            };
             if params
                 .as_object()?
                 .keys()
@@ -412,6 +435,16 @@ async fn handle(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
+            if let Some(db) = write_to {
+                return reply(
+                    limited_result(
+                        next_call,
+                        write::record(db, bound, args),
+                        "Write unconfirmed. Retry only the identical message with the same IDs.",
+                    )
+                    .await,
+                );
+            }
             // Bound sessions leave any caller-supplied selectors in the map
             // so the strict tool argument checks reject them before reading.
             let (filter, cursor) = if bound.is_none() {
@@ -454,8 +487,8 @@ async fn handle(
                         true,
                     ));
                 };
-                read_result(
-                    next_read,
+                limited_result(
+                    next_call,
                     async { Some(snapshot_result(&trace(request).await?)) },
                     "Trace unavailable. Restart the search without a cursor if the history changed. Report any gap.",
                 )
@@ -475,16 +508,16 @@ async fn handle(
                         ));
                     }
                 };
-                read_result(
-                    next_read,
+                limited_result(
+                    next_call,
                     async { Some(snapshot_result(&review(project, cursor).await?)) },
                     "Work review unavailable. Do not assume all work is complete.",
                 )
                 .await
             } else if params["name"] == "resume_task" {
                 if let Some(task) = task_id(&args) {
-                    read_result(
-                        next_read,
+                    limited_result(
+                        next_call,
                         async {
                             let matches = resume(project, task).await?;
                             handoff_result(task, matches, project, after)
@@ -505,8 +538,8 @@ async fn handle(
             } else if let Some(selection) = Selection::parse(&mut args, project.is_some())
                 && let Some((lens, choosing_language)) = lens(&args)
             {
-                read_result(
-                    next_read,
+                limited_result(
+                    next_call,
                     async {
                         let snapshots = recall(project, lens).await?;
                         recall_result(snapshots, choosing_language, project, after, &selection)
@@ -526,15 +559,15 @@ async fn handle(
     reply(result)
 }
 
-async fn read_result(
-    next_read: &mut Instant,
-    read: impl Future<Output = Option<Value>>,
+async fn limited_result(
+    next_call: &mut Instant,
+    operation: impl Future<Output = Option<Value>>,
     unavailable: &str,
 ) -> Value {
     // All tools share the session limit of 20 calls/s.
-    sleep_until(*next_read).await;
-    *next_read = Instant::now() + Duration::from_millis(50);
-    match timeout(Duration::from_secs(5), read).await {
+    sleep_until(*next_call).await;
+    *next_call = Instant::now() + Duration::from_millis(50);
+    match timeout(Duration::from_secs(5), operation).await {
         Ok(Some(value)) => value,
         _ => tool_result(unavailable, true),
     }
@@ -787,6 +820,7 @@ mod tests {
                     completed: vec![],
                     remaining: vec!["must-not-appear".into()],
                     review: Default::default(),
+                    decision_question: None,
                     next_step: Some("must-not-appear".into()),
                     current: vec![],
                 })
@@ -899,7 +933,10 @@ mod tests {
         run(
             input.as_bytes(),
             &mut output,
-            bound,
+            Access {
+                bound,
+                writer: None,
+            },
             read,
             async |_: Option<&str>, _: &str| panic!("unexpected task read"),
             async |_: Option<&str>, _: Option<&str>| panic!("unexpected work review"),

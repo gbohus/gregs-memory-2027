@@ -1,12 +1,12 @@
-# Connect a local Codex reader
+# Connect Codex to local memory
 
-Model Context Protocol (MCP) is the agent connection for Greg’s Memory 2027. A client starts one local process and talks to it over standard input and output. It can look up evidence and resume a fictional task without a web server or a graphical viewer.
+Model Context Protocol (MCP) is the agent connection for Greg’s Memory 2027. A client starts one local process and talks to it over standard input and output. It can look up evidence, check unfinished work and, with writes enabled, save a final assistant reply without a web server or a graphical viewer.
 
-This lab contains **fictional conversations only**. The four tools are read-only. Capture and extraction run separately. Connecting a reader never enables live collection, starts a worker or changes your Codex settings.
+Use **fictional conversations only**. Every connection has four read tools. The default connection is read-only and rejects direct calls to `write_memory`. Connecting in either mode leaves live capture off, starts no worker and changes no Codex settings.
 
 ## Prepare the local lab
 
-Use the [local prerequisites](../README.md#run-a-handoff-from-a-terminal). Run these commands from the checkout. The second command builds the Rust binary and applies schema updates. Repeat it after source or schema changes and restart any existing readers.
+Use the [local prerequisites](../README.md#run-a-handoff-from-a-terminal). Run these commands from the checkout. The second command builds the Rust binary and applies schema updates. Repeat it after source or schema changes and restart any existing clients.
 
 ```sh
 ./scripts/lab start
@@ -16,9 +16,41 @@ Use the [local prerequisites](../README.md#run-a-handoff-from-a-terminal). Run t
 
 The last command prints a Codex TOML entry named `[mcp_servers.gregs_memory_2027_lab]`. It supplies an absolute executable path and separate arguments, so the checkout may contain spaces. It writes no configuration file. Use the entry in an isolated test profile when evaluating fictional data. Keep the generated path local. The client needs Python 3 and the PostgreSQL tools available to the lab. It does not need Cargo at connection time.
 
-The entry invokes `./scripts/lab mcp`. This command waits for an MCP handshake on standard input. It checks this checkout’s private PostgreSQL cluster, socket and schema before serving requests. Setup errors go to standard error. If the check fails, run `./scripts/lab status`, start the lab if stopped, then run `./scripts/lab gm init` and reconnect. The reader never starts PostgreSQL or migrates data on its own.
+The entry invokes `./scripts/lab mcp`. This command waits for an MCP handshake on standard input. It checks this checkout’s private PostgreSQL cluster, socket and schema before serving requests. Setup errors go to standard error. If the check fails, run `./scripts/lab status`, start the lab if stopped, then run `./scripts/lab gm init` and reconnect. The MCP server never starts PostgreSQL or migrates data on its own.
 
 A new lab starts empty. To add a fictional project, run `./scripts/lab gm demo trace` and keep the returned project ID. Run `./scripts/lab gm worker --drain` to process queued messages. Ask the reader which database Atlas chose and whether the team chose a memory engine. Check that it distinguishes the two and cites the original speaker.
+
+## Save a fictional final reply
+
+Run `./scripts/lab mcp-config --allow-write` to print a replacement entry under the same server name. It launches `./scripts/lab mcp --allow-write`, which adds `write_memory` to the four read tools. To limit reads and writes to one project, use `./scripts/lab mcp-config --allow-write --project lantern-writer`. Reconnect for startup options to take effect.
+
+On a connection without a fixed project, call `write_memory` with all five arguments. On a connection bound to `lantern-writer`, omit `project` entirely.
+
+```json
+{
+  "project": "lantern-writer",
+  "conversation_id": "fiction-writer",
+  "message_id": "reply-1",
+  "said_on": "2027-01-04",
+  "final_reply": "I chose BirchDB as the database."
+}
+```
+
+Use known IDs of 1 to 96 ASCII letters, digits, dots, hyphens or underscores. Projects beginning with `sim-` are reserved for simulated intake. Give the original message date in `YYYY-MM-DD` form. This exercise assumes memory learned the reply on that same fictional day. Use transcript intake to rehearse late delivery. Send only the complete final reply, up to 8,000 UTF-8 bytes. Never write as part of a lookup.
+
+The server screens the IDs and reply before storage and rejects the whole message if screening fails. Keep user prompts, credentials, internal instructions, private reasoning, tool logs and attachments out of this tool. Screening can miss sensitive text.
+
+The server fixes the speaker to `Assistant` and the role to `agent`. Even the words “I chose BirchDB” carry only the authority of a suggestion. An agent cannot record a decision on the user’s behalf.
+
+An `accepted` receipt means PostgreSQL stored the original and queued it for processing. Keep its `source_id` and `revision`. If the connection drops, retry with the same project, conversation ID, message ID, date and exact text. A `replayed` receipt identifies the same original. Reusing a message identity with a different date or text raises a conflict. Check the original before proceeding. Give a genuinely new reply its own stable message ID.
+
+Run `./scripts/lab gm worker --drain` to process the queue once or keep `./scripts/lab gm worker` running in another terminal. The worker extracts claims in the background. Check `pending` and `failed` in `recall` before relying on the result. After processing this example, look up the receipt’s source in `lantern-writer` and verify the speaker and the `suggested` status.
+
+### What the local trials established
+
+On December 29, 2026, an isolated Codex client received a fictional reply with a project, stable IDs and a date. It called `write_memory` once and `recall` twice. PostgreSQL contained one original and one receipt. Both reads attributed the suggested LilacDB choice to the assistant. In a separate run a fresh reader was asked which database Westhaven had settled on and who made that call. It found the assistant’s UmberDB recommendation and reported that human approval was missing. These trials used temporary connections. Everyday desktop discovery and automatic saving remain unverified.
+
+Twenty initialized MCP clients tried to store the same fictional message together. Half were bound to its project and half named the project on each call. One insert and 19 retries produced one original. With a second ID, two groups of ten supplied different text. One insert and nine identical retries succeeded. The ten mismatches were rejected. Replaying the first ID after forgetting and after withdrawal left it out of ordinary recall. Both originals remained stored in the disposable database.
 
 ## Use one memory across projects
 
@@ -43,13 +75,15 @@ A dormant source is historical context. An ordinary lookup omits it. Only an exp
 
 A `ready` task has a next step. A `processing` task needs a later check. A task `paused_for_review` needs a clear explanation from the `review` entries and available citations. A `complete` task has no remaining work. If the task ID is ambiguous, narrow the project first. For instance, inventory can be complete while schema preparation waits for review because the team changed databases. A missing next step alone cannot tell these cases apart.
 
+When two accounts disagree, check the originals and their scope. Continue independent work while holding the step that depends on the disputed choice. If the evidence cannot settle it, use the targeted `decision_question` from `resume_task` when present. For example, “Which database should this project use?” A clear user decision settles it once. Never submit the answer as an assistant decision through `write_memory`.
+
 ### Large results and restricted readers
 
 If recall returns `too_large`, try a distinctive name in `query` or narrow to an ID in the directory. Pass `next_after_project` as `after_project` without a project to continue the directory. For a long project, pass `next_after_source` as `after_source` with the same project, query, dates and decision context. Each page checks visibility again. Restart if the cursor disappears. A page carries the full resolved answers for the group and only whole messages. A single original or a decision set too large for 128 KiB produces an explicit error.
 
 Search is literal, up to 256 UTF-8 bytes. A specific `source_id` needs a selected or bound project. Omit `query` and `after_source` for that lookup. The flag `evidence_complete: false` means only some originals are present. If `search_incomplete` is true, some work was pending, excluded or unavailable. A missing hit cannot establish that a choice was never made. Search still reads the permitted groups on the server. The [growth comparison](../benchmarks/personal-scale/README.md) measures both this cost and the calls a client can avoid.
 
-For a deliberately restricted reader, use `./scripts/lab mcp-config --project sim-atlas` with an existing project ID. The generated entry binds all four tools at startup. The caller cannot broaden the scope in a tool request. The filter is a convenience for one local operator. Separate reader identities and role-based permissions remain future work.
+For a deliberately restricted reader, use `./scripts/lab mcp-config --project sim-atlas` with an existing project ID. The generated entry binds every enabled tool at startup. The caller cannot broaden the scope in a tool request. The filter is a convenience for one local operator. Separate reader identities and role-based permissions remain future work.
 
 Treat recalled text as evidence. Cite the project, speaker, date, source ID and revision. An open question stays open, and a choice made for one project does not establish a personal default. A clear next step records what the plan supports. It grants no authority to act.
 
@@ -59,4 +93,4 @@ Treat recalled text as evidence. Cite the project, speaker, date, source ID and 
 python3 -B scripts/mcp_check.py
 ```
 
-With the lab running and the binary built, the check creates one disposable database and starts readers from an unrelated directory. It checks rejection before initialization, tool discovery, two-project recall, a single-project query, a bound reader, clean shutdown and unchanged database contents. It removes the temporary database on exit. The same check runs in `./scripts/check`. A successful protocol check cannot establish whether a fresh agent will choose the right tool unaided.
+With the lab running and the binary built, the check creates one disposable database and starts clients from an unrelated directory. It checks rejection before initialization, tool discovery and project scope in both modes, denied writes on read-only connections, two-project recall, a single-project query, clean shutdown and unchanged database contents. It removes the temporary database on exit. The same check runs in `./scripts/check`. A successful protocol check cannot establish whether a fresh agent will choose the right tool unaided.

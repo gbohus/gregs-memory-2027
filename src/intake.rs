@@ -10,6 +10,7 @@ use crate::store::{Store, valid_id};
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 pub use follow::follow_fixtures;
+pub(crate) use privacy::permitted as permits_text;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;

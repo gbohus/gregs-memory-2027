@@ -41,7 +41,7 @@ def client(cwd, database, invocation, frames=b""):
     )
 
 
-def recall(cwd, database, invocation, other, bound):
+def recall(cwd, database, invocation, other, bound, *, writable=False):
     def request(index, method, **params):
         return record(jsonrpc="2.0", id=index, method=method, params=params)
 
@@ -53,17 +53,29 @@ def recall(cwd, database, invocation, other, bound):
         + request(3, "tools/call", name="recall", arguments={})
         + request(4, "tools/call", name="recall", arguments={"project": other})
     )
+    if not writable:
+        # Discovery alone cannot show that an old reader rejects a direct call.
+        message = dict(conversation_id="fiction-launcher", message_id="answer-1",
+                       said_on="2027-01-04", final_reply="I recommend Cedar.")
+        if not bound:
+            message["project"] = other
+        frames += request(5, "tools/call", name="write_memory", arguments=message)
     result = client(cwd, database, invocation, frames)
     require(result.returncode == 0 and not result.stderr, "MCP startup or shutdown failed.")
     replies = list(map(json.loads, result.stdout.splitlines()))
+    if not writable:
+        denied = replies.pop()
+        require(denied["id"] == 5 and denied.get("error", {}).get("message") == "Unknown tool",
+                "Read-only connection exposed the write tool.")
     require([r["id"] for r in replies] == [1, 2, 3, 4]
             and all(r["jsonrpc"] == "2.0" and "result" in r for r in replies),
             "Expected four JSON-RPC responses and no extra stdout.")
     init, listing, full, narrowed = (r["result"] for r in replies)
     require(init["serverInfo"]["name"] == "greg-memory", "Connected to another server.")
     tools = listing["tools"]
-    require({t["name"] for t in tools} == READ_TOOLS
-            and all(t["annotations"]["readOnlyHint"] and
+    expected = READ_TOOLS | ({"write_memory"} if writable else set())
+    require({t["name"] for t in tools} == expected
+            and all(t["annotations"]["readOnlyHint"] == (t["name"] in READ_TOOLS) and
                     ("project" in t["inputSchema"]["properties"]) != bound for t in tools),
             "Incorrect tool list or scope.")
     require(not full["isError"] and narrowed["isError"] == bound,
@@ -93,6 +105,10 @@ def check(cwd, db):
     scoped = recall(cwd, db, config(cwd, "--project", first), other, True)
     require(scoped["project"] == first and scoped["evidence"] and scoped in personal["projects"],
             "Bound and personal reads disagree.")
+    for options, expected in [((), personal), (("--project", first), scoped)]:
+        writer = config(cwd, "--allow-write", *options)
+        require(recall(cwd, db, writer, other, bool(options), writable=True) == expected,
+                "Enabling writes changed the connection's read scope.")
     require(before == LAB["fingerprint"](db), "A client changed the database.")
 
 
@@ -101,4 +117,4 @@ if __name__ == "__main__":
     LAB["verify_server"]()
     with LAB["scratch_database"]() as db, tempfile.TemporaryDirectory() as cwd:
         check(cwd, db)
-    print("MCP passed startup, discovery, shared and bound reads, unchanged data and shutdown.")
+    print("MCP passed read-only and write-enabled discovery, scope, unchanged reads and shutdown.")

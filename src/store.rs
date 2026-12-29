@@ -12,7 +12,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio_postgres::{Client, Config, GenericClient, NoTls, Row, Transaction, types::Json};
 
 const SCHEMA: &str = include_str!("../sql/001_lab.sql");
-pub(crate) const EXTRACTOR: i32 = 3;
+pub(crate) const EXTRACTOR: i32 = 4;
 // Discover visible work and unfinished conversations, including those that
 // have not yielded their first message. A withdrawn origin alone is hidden.
 const PERSONAL_SCOPES: &str =

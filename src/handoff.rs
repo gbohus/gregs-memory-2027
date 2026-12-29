@@ -50,6 +50,8 @@ pub struct Handoff {
     pub completed: Vec<String>,
     pub remaining: Vec<String>,
     pub review: BTreeMap<String, Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_question: Option<String>,
     pub next_step: Option<String>,
     pub current: Vec<Answer>,
 }
@@ -150,7 +152,7 @@ fn sole_choice(e: &Evidence) -> Option<&str> {
             .unwrap_or(body)
             .contains(['.', '!', '?'])
         && CHOICES.contains(&claim.key.as_str())
-        && matches!(claim.kind, Kind::Decision | Kind::Change)
+        && matches!(claim.kind, Kind::Decision | Kind::Change | Kind::Resolution)
         && claim.reason.is_none()
         && claim.effective_on.is_none())
     .then_some(claim.key.as_str())
@@ -175,10 +177,12 @@ async fn independent_answers(
     // A stored decision may itself be coupled to another choice ("because
     // of our database"). Check its original wording before separating them.
     let endings = crate::graph::endings(tx, &s.project, &s.lens).await?;
-    let (mut ready, _) = resolve_visible(&s.evidence, &s.lens, &endings);
-    if ready.iter().any(|a| a.status == Status::Conflict) {
-        return Ok(vec![]);
-    }
+    let (resolved, _) = resolve_visible(&s.evidence, &s.lens, &endings);
+    // A dispute elsewhere can coexist with a proven independent task.
+    // Check its source wording too. A reason or compound claim could tie them.
+    let (disputes, mut ready): (Vec<_>, Vec<_>) = resolved
+        .into_iter()
+        .partition(|a| a.status == Status::Conflict);
     ready.retain(|a| dependencies.contains_key(&a.key));
     if ready.len() != dependencies.len()
         || ready.iter().any(|a| {
@@ -190,12 +194,13 @@ async fn independent_answers(
     }
     let supporting: BTreeSet<_> = ready
         .iter()
+        .chain(&disputes)
         .flat_map(|a| a.citations.iter().map(|c| c.source_id.as_str()))
         .collect();
-    if s.evidence
-        .iter()
-        .any(|e| supporting.contains(e.message.source_id.as_str()) && sole_choice(e).is_none())
-    {
+    if s.evidence.iter().any(|e| {
+        (!disputes.is_empty() && e.claims.is_empty())
+            || (supporting.contains(e.message.source_id.as_str()) && sole_choice(e).is_none())
+    }) {
         return Ok(vec![]);
     }
     let rows = tx.query(
@@ -242,7 +247,11 @@ async fn independent_answers(
         trial.push(candidate);
     }
     let (mut projected, _) = resolve_visible(&trial, &s.lens, &endings);
-    if projected.iter().any(|a| a.status == Status::Conflict) {
+    // Leave any new or altered dispute to the worker.
+    if projected
+        .iter()
+        .any(|a| a.status == Status::Conflict && !disputes.contains(a))
+    {
         return Ok(vec![]);
     }
     projected.retain(|a| dependencies.contains_key(&a.key));
@@ -283,6 +292,35 @@ fn check(answer: Option<&Answer>, basis: &Basis, s: &Snapshot, full: bool) -> Re
             }
         }
     }
+}
+
+// Ask only about a live conflict on this task. A citation may refer to an
+// earlier correction or promise, so never turn its value into an option.
+fn decision_question(state: TaskState, review: &BTreeMap<String, Review>) -> Option<String> {
+    if state != TaskState::PausedForReview
+        || review.values().any(|v| {
+            matches!(
+                v,
+                Review::Processing | Review::Unavailable | Review::Incomplete | Review::Blocked
+            )
+        })
+    {
+        return None;
+    }
+    let (key, _) = review.iter().find(|(_, v)| **v == Review::Disputed)?;
+    let question = match key.as_str() {
+        "database" => "Which database should this project use?",
+        "language" => "Which programming language should this project use?",
+        "engine" => "Which memory engine should this project use?",
+        "default.language" => "Which language should be the default?",
+        "default.language.new_services" => "Which language should new services use by default?",
+        "default.language.new_projects" => "Which language should new projects use by default?",
+        "migration.owner" => "Who owns the migration?",
+        "migration.deadline" => "When is the migration due?",
+        "migration.status" => "Is the migration complete?",
+        _ => return None,
+    };
+    Some(question.into())
 }
 
 impl Store {
@@ -620,6 +658,7 @@ async fn read_task(
         planned_at: row.try_get(2)?,
         completed,
         remaining,
+        decision_question: decision_question(state, &review),
         review,
         next_step,
         current,

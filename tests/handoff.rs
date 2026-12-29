@@ -59,6 +59,7 @@ async fn only_dependent_plans_pause_and_old_values_stay_hidden() -> Result<()> {
         .await?;
     let waiting = db.resume(p, "storage").await?;
     assert_eq!(waiting.review["database"], Review::Processing);
+    assert!(waiting.decision_question.is_none());
     assert!(waiting.next_step.is_none() && waiting.current.is_empty());
     db.drain().await?;
     let fresh = Store::connect().await?;
@@ -89,21 +90,48 @@ async fn only_dependent_plans_pause_and_old_values_stay_hidden() -> Result<()> {
     challenge.message.speaker = "Charlie".into();
     db.capture(challenge).await?;
     db.drain().await?;
-    assert_eq!(
-        fresh.resume(p, "storage").await?.review["database"],
-        Review::Disputed
-    );
-    for key in ["A", "C", "D"] {
+    let disputed = fresh.resume(p, "storage").await?;
+    assert_eq!(disputed.review["database"], Review::Disputed);
+    let question = disputed
+        .decision_question
+        .expect("unresolved database choice");
+    assert!(question.contains("database"));
+    assert_eq!(question.matches('?').count(), 1);
+    for option in ["FernDB", "BirchDB", "AspenDB"] {
+        assert!(!question.contains(option));
+    }
+    assert!(fresh.complete(p, "storage", "prepare").await.is_err());
+    // The language task is independent of both the disputed database and
+    // the incoming engine decision. The queued words must stay out of it.
+    db.capture(say(p, "engine", 6, "I chose Cedar as the memory engine."))
+        .await?;
+    let independent = fresh.resume(p, "format").await?;
+    assert_eq!(independent.current.len(), 1);
+    assert_eq!(independent.current[0].value.as_deref(), Some("Rust"));
+    assert!(fresh.complete(p, "format", "inventory").await?);
+    db.drain().await?;
+
+    db.capture(say(p, "E", 7, "PineDB is my final database choice."))
+        .await?;
+    db.drain().await?;
+    let settled = fresh.resume(p, "storage").await?;
+    assert_eq!(settled.current[0].value.as_deref(), Some("PineDB"));
+    assert!(settled.decision_question.is_none());
+    // The choice is settled, but the old plan still depended on FernDB.
+    assert_eq!(settled.review["database"], Review::Changed);
+    assert!(settled.next_step.is_none());
+    for key in ["A", "C", "D", "E"] {
         db.revoke(p, key).await?;
     }
     let hidden = fresh.resume(p, "storage").await?;
     assert_eq!(hidden.review["database"], Review::Unavailable);
+    assert!(hidden.decision_question.is_none());
     assert_eq!(hidden.completed, ["inventory"]);
     let reply = serde_json::to_string(&hidden)?;
-    for secret in ["AspenDB", "FernDB", "BirchDB", "Charlie", "Alex"] {
+    for secret in ["AspenDB", "FernDB", "BirchDB", "PineDB", "Charlie", "Alex"] {
         assert!(!reply.contains(secret));
     }
-    assert!(db.complete(p, "format", "inventory").await?);
+    assert!(db.complete(p, "format", "prepare").await?);
     Ok(())
 }
 

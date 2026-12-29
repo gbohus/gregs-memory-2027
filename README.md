@@ -2,7 +2,9 @@
 
 This local Rust and PostgreSQL lab tests whether a new agent can tell what someone decided, cite the original conversation, and pick up unfinished work after the evidence changes.
 
-**[Connect through Model Context Protocol (MCP)](docs/mcp.md).** Greg chose MCP as the agent interface. One local connection searches all permitted work by default, including conversations without a project. Each decision keeps its original scope. If two projects use the same task ID, the reader sees both project IDs and no next step until the project is clear. The [four fresh Codex trials](benchmarks/personal/README.md) cover both situations. A local filter can narrow the results. The single-user lab records source identities where available and leaves reader roles for later.
+**[Connect through Model Context Protocol (MCP)](docs/mcp.md).** Greg chose MCP for reading and writing memory. The default connection is read-only. Enable `write_memory` at startup to save screened final assistant replies in the fictional lab. Live capture stays off.
+
+One local connection searches all permitted work by default, including conversations without a project. Each decision keeps its original scope. If two projects use the same task ID, the reader sees both project IDs and no next step until the project is clear. The [four fresh Codex trials](benchmarks/personal/README.md) cover both situations. A local filter can narrow the results. The single-user lab records source identities where available and leaves reader roles for later.
 
 The [runtime diagram](docs/gregs-memory-2027-runtime-2026-12-29.png) follows a fictional choice from the first message to a fresh reader. Solid arrows show what works in the lab. Dashed arrows show future work. The [earlier build map](docs/gregs-memory-2027-build-map-2026-12-29.png) records the first 50 checks, before the interrupted capture exercise. The active scope is Codex on one Mac. Claude and Gemini integration, cloud hosting and cross-device access are deferred until Greg reopens them.
 
@@ -37,6 +39,8 @@ The next step is `prepare`. Repeating `complete` for `inventory` returns `record
 ```sh
 ./scripts/lab gm review-work --project "$project"
 ```
+
+If two accounts disagree, check their sources and continue independent work. Hold the step that relies on the disputed choice. If the evidence cannot resolve it, use the targeted `decision_question` from `resume_task` when available. A clear answer settles the choice once.
 
 ## Forget, revisit and restore
 
@@ -110,7 +114,8 @@ On a new initialized checkout, `./scripts/lab enable-reader` optionally creates 
 Use `./scripts/check` after a first build. It runs format, JavaScript, Git whitespace, Clippy, database, process and restore checks offline. It fails if the PostgreSQL tests are skipped.
 
 - `./scripts/lab serve` initializes the schema, serves the optional workspace at `http://127.0.0.1:7717/` and runs the worker. Use Ctrl+C to stop it. `./scripts/lab gm worker` runs just the worker. A capture receipt confirms durable storage. Check pending and failed counts before relying on a decision.
-- After `./scripts/lab gm init`, use `./scripts/lab mcp-config` to print the local Codex entry. It launches the prebuilt read-only server with `./scripts/lab mcp`. Pass `--project "$project"` at startup to limit that connection. The four read-only tools are `recall`, `trace_memory`, `review_work` and `resume_task`. No command here installs a client integration or enables capture.
+- After `./scripts/lab gm init`, use `./scripts/lab mcp-config` to print the local Codex entry. It launches the prebuilt server with `./scripts/lab mcp` and provides four read tools (`recall`, `trace_memory`, `review_work` and `resume_task`). Pass `--project "$project"` at startup to limit every enabled tool to that project. No command here installs a client integration or enables live capture.
+- To [save a fictional final reply](docs/mcp.md#save-a-fictional-final-reply), use `./scripts/lab mcp-config --allow-write`. The printed entry launches `./scripts/lab mcp --allow-write`. Supply `conversation_id`, `message_id`, `said_on` and `final_reply` to `write_memory`. Include `project` only when the connection has no fixed project. An `accepted` receipt confirms the screened reply is queued for the worker. Retrying the same message with stable IDs returns `replayed`. Reusing the identity with a different date or text raises a conflict. An assistant suggestion cannot establish a user decision.
 - `./scripts/lab gm recall` shows all groups. `./scripts/lab gm resume --task T17` checks for matching tasks across all projects. Add `--project "$project"` to narrow either command. A new task, step receipt or source withdrawal always names the target explicitly.
 - `./scripts/lab test` runs the Rust suite including database and process tests in a disposable database. Plain `cargo test` skips the database-dependent tests.
 - `./scripts/lab restore-check` compares a fresh dump against a disposable local restore. Pause writers during comparison. `./scripts/lab backup .local/lab.backup` creates a private archive at a new path and refuses to overwrite an existing one.

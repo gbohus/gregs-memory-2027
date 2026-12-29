@@ -9,7 +9,9 @@ Start with the behavior at stake. Show what Greg should see in a fresh session a
 
 ## What is settled
 
-Greg chose Model Context Protocol (MCP) as the agent connection on December 29, 2026. One personal memory spans all permitted work by default, including conversations without a project. Project filters are optional. Apply a choice only within its stated scope even when it is discovered elsewhere. Preserve app, account, workspace, project, conversation, author, message and revision when known for future reader roles. A speaker’s role describes their authority over a claim. It grants no read access. Connecting an agent does not activate capture.
+Greg chose Model Context Protocol (MCP) for agent reads and writes on December 29, 2026. One personal memory spans all permitted work by default, including conversations without a project. Project filters are optional. Apply a choice only within its stated scope even when it is discovered elsewhere. Preserve app, account, workspace, project, conversation, author, message and revision when known for future reader roles. A speaker’s role describes their authority over a claim. It grants no read access. Connecting an agent does not activate capture.
+
+When accounts disagree, check the permitted originals, scope, authority, timing and corrections. Keep independent work moving. If the evidence still cannot settle a decision, ask Greg one focused question when the affected work needs it. His explicit answer settles it once. Preserve both earlier accounts and their links to the resolution.
 
 Greg chose Rust and PostgreSQL on December 29, 2026. Build for local Codex on Greg’s Mac. On that date Greg deferred Claude and Gemini integration, cloud hosting and cross-device access. Leave each deferred until Greg explicitly reopens it. He wants automatic capture across conversations, traceable back to the original app, workspace, project if one exists, conversation, speaker and source revision. Check for newer decisions. The engine, model, and live access remain open.
 

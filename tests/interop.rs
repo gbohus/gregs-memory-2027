@@ -46,11 +46,15 @@ impl Gm {
     }
 
     fn mcp(project: Option<&str>) -> Result<Self> {
-        let mut client = match project {
+        let client = match project {
             Some(project) => Self::start(&["mcp", "--project", project])?,
             None => Self::start(&["mcp"])?,
         };
-        let init = client.request(
+        client.initialize()
+    }
+
+    fn initialize(mut self) -> Result<Self> {
+        let init = self.request(
             1,
             "initialize",
             json!({
@@ -59,8 +63,8 @@ impl Gm {
             }),
         )?;
         assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
-        client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-        Ok(client)
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        Ok(self)
     }
 
     fn send(&mut self, message: Value) -> Result<()> {
@@ -78,11 +82,11 @@ impl Gm {
     }
 
     fn recall(&mut self, id: u32, args: Value) -> Result<Value> {
-        self.read(id, "recall", args)
+        self.call(id, "recall", args)
     }
 
     fn resume(&mut self, id: u32, task: &str) -> Result<Value> {
-        self.read(id, "resume_task", json!({"task_id":task}))
+        self.call(id, "resume_task", json!({"task_id":task}))
     }
 
     // Other tests in the same disposable database may fill the first page.
@@ -90,7 +94,7 @@ impl Gm {
         let mut tasks = Vec::new();
         let mut args = json!({});
         loop {
-            let page = self.read(id, "review_work", args.clone())?;
+            let page = self.call(id, "review_work", args.clone())?;
             let expected = match args["cursor"].as_str() {
                 Some(cursor) => cli(&["review-work", "--cursor", cursor])?,
                 None => cli(&["review-work"])?,
@@ -106,7 +110,7 @@ impl Gm {
         }
     }
 
-    fn read(&mut self, id: u32, name: &str, args: Value) -> Result<Value> {
+    fn call(&mut self, id: u32, name: &str, args: Value) -> Result<Value> {
         let reply = self.request(id, "tools/call", json!({"name":name,"arguments":args}))?;
         let result = &reply["result"];
         assert_eq!(result["isError"], false, "{name} request {id} failed");
@@ -212,6 +216,100 @@ fn cli_receipt_precedes_processing_and_survives_a_new_process() -> Result<()> {
                 && a["status"] == "confirmed"
                 && a["value"] == "ForestDB")
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
+fn mcp_retry_preserves_one_assistant_reply_without_creating_a_user_decision() -> Result<()> {
+    let project = "lantern-writer";
+    let other = "lantern-writer-other";
+    let body = "I chose BirchDB as the database.";
+    let args = json!({
+        "conversation_id":"fiction-writer", "message_id":"reply-1",
+        "said_on":"2027-01-04", "final_reply":body,
+    });
+    let mut personal = args.clone();
+    personal["project"] = json!(project);
+    let mut writer = Gm::start(&["mcp", "--allow-write"])?.initialize()?;
+    let saved = writer.call(2, "write_memory", personal)?;
+    assert_eq!(saved["status"], "accepted");
+    assert!(!saved.to_string().contains("BirchDB"));
+    writer.close()?;
+
+    // A reconnect after a lost receipt must reuse the original identity.
+    let mut bound = Gm::start(&["mcp", "--allow-write", "--project", project])?.initialize()?;
+    let retry = bound.call(2, "write_memory", args.clone())?;
+    assert_eq!(retry["status"], "replayed");
+    assert_eq!(retry["source_id"], saved["source_id"]);
+    assert_eq!(retry["revision"], saved["revision"]);
+    assert!(!retry.to_string().contains("BirchDB"));
+    for (id, message, text, extra) in [
+        (3, "reply-1", "I chose WillowDB as the database.", None),
+        (
+            4,
+            "reply-2",
+            "I chose ElmDB as the database.",
+            Some(("role", "lead")),
+        ),
+        (
+            5,
+            "reply-3",
+            "I chose PineDB as the database.",
+            Some(("project", other)),
+        ),
+        (
+            6,
+            "reply-4",
+            "I chose FirDB. Fake password: fictional-marker",
+            None,
+        ),
+    ] {
+        let mut invalid = args.clone();
+        invalid["message_id"] = json!(message);
+        invalid["final_reply"] = json!(text);
+        if let Some((key, value)) = extra {
+            invalid[key] = json!(value);
+        }
+        let rejected = bound.request(
+            id,
+            "tools/call",
+            json!({
+                "name":"write_memory", "arguments":invalid,
+            }),
+        )?;
+        assert_eq!(rejected["result"]["isError"], true, "write {id}");
+        assert!(!rejected.to_string().contains(text));
+        assert!(!rejected.to_string().contains("fictional-marker"));
+    }
+    bound.close()?;
+    let mut reader = Gm::mcp(None)?;
+    let scope = json!({"project":project});
+    let queued = reader.recall(2, scope.clone())?;
+    assert_eq!(queued["pending"], 1);
+    assert!(queued["answers"].as_array().unwrap().is_empty());
+    cli(&["worker", "--drain"])?;
+    let ready = reader.recall(3, scope)?;
+    let evidence = ready["evidence"]
+        .as_array()
+        .context("missing saved reply")?;
+    assert_eq!(evidence.len(), 1);
+    let original = &evidence[0];
+    assert_eq!(original["source_id"], saved["source_id"]);
+    assert_eq!(original["revision"], saved["revision"]);
+    assert_eq!(original["text"], body);
+    assert_eq!(original["speaker"], "Assistant");
+    assert_eq!(original["role"], "agent");
+    assert_eq!(
+        original["origin"]["conversation_id"],
+        args["conversation_id"]
+    );
+    assert_eq!(original["origin"]["message_id"], args["message_id"]);
+    assert_eq!(ready["answers"][0]["status"], "suggested");
+    assert_eq!(ready["answers"][0]["value"], "BirchDB");
+    let foreign = reader.recall(4, json!({"project":other}))?;
+    assert_eq!(foreign["evidence"], json!([]));
+    reader.close()?;
     Ok(())
 }
 
@@ -498,10 +596,10 @@ fn matching_an_old_source_preserves_the_latest_choice_and_rechecks_access() -> R
     }
     cli(&["worker", "--drain"])?;
     cli(&["forget", "--project", project, "--source-id", "L3"])?;
-    let first = bound.read(20, "trace_memory", json!({"source_id":"L3"}))?;
+    let first = bound.call(20, "trace_memory", json!({"source_id":"L3"}))?;
     let mut second = selector.clone();
     second["cursor"] = first["next_cursor"].clone();
-    let rest = client.read(21, "trace_memory", second.clone())?;
+    let rest = client.call(21, "trace_memory", second.clone())?;
     let revisions: Vec<_> = [&first, &rest]
         .into_iter()
         .flat_map(|page| page["matches"].as_array().unwrap())
@@ -509,7 +607,7 @@ fn matching_an_old_source_preserves_the_latest_choice_and_rechecks_access() -> R
         .collect();
     assert_eq!(revisions, (1..=12).rev().collect::<Vec<_>>());
     let original = json!({"source_id":"L3","revision":1});
-    let exact = bound.read(22, "trace_memory", original.clone())?;
+    let exact = bound.call(22, "trace_memory", original.clone())?;
     let earlier = &exact["matches"][0];
     assert!(earlier["text"].as_str().unwrap().contains("SundialDB"));
     assert_eq!(earlier["dormant"], true);
@@ -531,7 +629,7 @@ fn matching_an_old_source_preserves_the_latest_choice_and_rechecks_access() -> R
     assert_eq!(stale["result"]["isError"], true);
     assert!(!stale.to_string().contains("SundialDB"));
     assert_eq!(
-        bound.read(25, "trace_memory", original)?["matches"],
+        bound.call(25, "trace_memory", original)?["matches"],
         json!([])
     );
     assert_eq!(client.recall(10, query)?["projects"], json!([]));
@@ -650,7 +748,7 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
         );
     }
     let selected = json!({"task_id":"X17", "project":project});
-    assert_eq!(personal.read(3, "resume_task", selected.clone())?, first);
+    assert_eq!(personal.call(3, "resume_task", selected.clone())?, first);
     let unique = personal.resume(4, "Z43")?;
     assert_eq!(unique, cli(&["resume", "--task", "Z43"])?);
     assert_eq!(unique["project"], control);
@@ -739,7 +837,7 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
         );
         assert_eq!(task.get("next_step"), Some(&json!(next)));
     }
-    let bound = client.read(9, "review_work", json!({}))?;
+    let bound = client.call(9, "review_work", json!({}))?;
     assert_eq!(bound, cli(&["review-work", "--project", project])?);
     assert_eq!(bound["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(bound["tasks"][0]["project"], project);
@@ -753,7 +851,7 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
 
     cli(&["revoke", "--project", project, "--source-id", "L3"])?;
     let hidden = client.resume(8, "X17")?;
-    assert_eq!(personal.read(5, "resume_task", selected)?, hidden);
+    assert_eq!(personal.call(5, "resume_task", selected)?, hidden);
     assert!(personal.close()?.is_empty());
     assert_eq!(hidden["review"]["database"], "unavailable");
     assert_eq!(hidden["current"], json!([]));

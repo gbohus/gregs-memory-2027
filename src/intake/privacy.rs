@@ -4,7 +4,7 @@
 use regex::{RegexSet, RegexSetBuilder};
 use std::sync::LazyLock;
 
-pub(super) fn permitted(text: &str) -> bool {
+pub(crate) fn permitted(text: &str) -> bool {
     // A bool keeps the message, matching fragments and diagnostic details
     // out of receipt records. Use the same byte limit as Store::capture.
     if text.len() > 8_000 || text.trim().is_empty() {

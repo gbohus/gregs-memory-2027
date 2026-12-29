@@ -13,7 +13,7 @@ Greg requires reversible forgetting and a link from each superseded claim to its
 
 ## Pick measures that distinguish failures
 
-Greg chose one personal memory across all permitted work, with Model Context Protocol (MCP) as the connection. Test a fresh unfiltered reader against two projects with different decisions, identical local IDs and a conversation without a project. Require the correct origin for each answer, no invented universal rule, no next step for an ambiguous task and no withdrawn evidence even in a historical answer. Record what a reader can recover when the history exceeds a tool response.
+Greg chose one personal memory across all permitted work, with Model Context Protocol (MCP) for both reads and writes. Verify that a retried final assistant reply retains its original attribution and cannot establish a user decision. When equally credible accounts conflict, check that independent work can continue and one explicit resolution ends the question. Test a fresh unfiltered reader against two projects with different decisions, identical local IDs and a conversation without a project. Require the correct origin for each answer, no invented universal rule, no next step for an ambiguous task and no withdrawn evidence even in a historical answer. Record what a reader can recover when the history exceeds a tool response.
 
 Select only the measures that answer the request. Define the unit, denominator, observation method and time window. Keep a target, a measured baseline and the latest result distinct. Label suggested thresholds as proposals. Leave missing numbers unknown.
 

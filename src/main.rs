@@ -125,10 +125,13 @@ enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Connect an agent via read-only MCP over stdio. Optionally bind one project.
+    /// Connect an agent via MCP over stdio. Optionally bind one project.
     Mcp {
         #[arg(long)]
         project: Option<String>,
+        /// Allow screened fictional assistant replies in this session.
+        #[arg(long)]
+        allow_write: bool,
     },
     /// Save a fictional task dependent on one or more recall keys.
     Plan {
@@ -315,11 +318,14 @@ async fn main() -> Result<()> {
         Command::Revoke { project, source_id } => {
             json!({"revoked":db.revoke(&project,&source_id).await?})
         }
-        Command::Mcp { project } => {
+        Command::Mcp {
+            project,
+            allow_write,
+        } => {
             if let Some(id) = &project {
                 store::valid_id(id)?;
             }
-            return mcp::serve(db, project).await;
+            return mcp::serve(db, project, allow_write).await;
         }
     };
     println!("{}", serde_json::to_string_pretty(&response)?);

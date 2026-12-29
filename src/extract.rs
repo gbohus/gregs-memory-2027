@@ -263,7 +263,9 @@ fn parse(body: &str, question: bool, m: &Message) -> Vec<Candidate> {
     .captures(body)
         && valid_name(&c[1])
     {
-        return vec![(topic(&c[2]), c[1].into(), Decision)];
+        // A lead's explicit final choice settles an earlier dispute.
+        // interpreted() still downgrades other speakers' claims.
+        return vec![(topic(&c[2]), c[1].into(), Resolution)];
     }
     if let Some(c) = clause!(r"blocker: (.+)").captures(body) {
         return vec![("blocker", c[1].into(), Report)];
