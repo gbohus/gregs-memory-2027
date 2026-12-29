@@ -25,10 +25,14 @@ A new lab starts empty. To add a fictional project, run `./scripts/lab gm demo t
 | Request | What a reader receives |
 | --- | --- |
 | `recall` with `{}` | Available personal work grouped by project or by conversation when there is no project. Each decision keeps its original scope. |
+| `recall` with `{"query":"SundialDB"}` | Find that literal across visible originals, speakers and source information, regardless of case. Each matching group includes its decisions from all available evidence. The old name can match even if the group now uses CompassDB. |
+| `recall` with `{"project":"lantern","source_id":"L4"}` | Read the original behind a citation in one project. Keep the same date filters and check the revision. A missing or withdrawn original cannot verify a choice. |
 | `recall` with `{"project":"sim-atlas"}` | One group. Use the exact ID from the result. Historical questions can also specify `as_of` for when a fact applied and `known_by` for when the system learned it. |
 | `resume_task` with `{"task_id":"T17"}` | A unique match includes completed steps, dependency review and the next step if clear. Duplicate task IDs return candidate projects and no next step. Retry with the intended `project`. |
 
-If recall returns `too_large`, use the directory of project IDs to narrow the request while keeping the same dates and decision context. A directory with `next_after_project` has more entries. Pass that value as `after_project` without a project filter to continue. Inspect the relevant groups before answering.
+If recall returns `too_large`, try a distinctive name in `query` or narrow to an ID in the directory. Pass `next_after_project` as `after_project` without a project to continue the directory. For a long project, pass `next_after_source` as `after_source` with the same project, query, dates and decision context. Each page checks visibility again. Restart if the cursor disappears. A page carries the full resolved answers for the group and only whole messages. A single original or a decision set too large for 128 KiB produces an explicit error.
+
+Search is literal, up to 256 UTF-8 bytes. A specific `source_id` needs a selected or bound project. Omit `query` and `after_source` for that lookup. The flag `evidence_complete: false` means only some originals are present. If `search_incomplete` is true, some work was pending, excluded or unavailable. A missing hit cannot establish that a choice was never made. Search still reads the permitted groups on the server. The [growth comparison](../benchmarks/personal-scale/README.md) measures both this cost and the calls a client can avoid.
 
 For a deliberately restricted reader, use `./scripts/lab mcp-config --project sim-atlas` with an existing project ID. The generated entry binds both tools at startup. The caller cannot broaden the scope in a tool request. The filter is a convenience for one local operator. Separate reader identities and role-based permissions remain future work.
 

@@ -1,9 +1,11 @@
 //! Read-only MCP stdio for the fictional lab. Personal recall spans projects
 //! unless the operator binds one at startup. Every read rechecks access.
+mod lookup;
 use crate::handoff::{Handoff, ambiguous_task};
 use crate::model::{Answer, Kind, Lens, Snapshot, Status};
 use crate::store::{Store, valid_id};
 use anyhow::Result;
+use lookup::{Selection, View};
 use serde_json::{Map, Value, json};
 use tokio::io::{self, AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Duration, Instant, sleep_until, timeout};
@@ -29,7 +31,13 @@ const INSTRUCTIONS: &str = concat!(
     "report incomplete coverage. When awaiting_transcript is true, missing or conflicting ",
     "deliveries prevent confirmation. When excluded is true, do not assume a complete history. ",
     "Missing evidence proves nothing. Recheck earlier answers ",
-    "before relying on them. Each call returns up to 128 KiB of JSON. "
+    "before relying on them. Use query for a specific term or speaker. Search hits are ",
+    "originals, not proof of a current choice. Check answers for the whole group. ",
+    "If search_incomplete is true, some work was unavailable. Never infer absence from a missing hit. ",
+    "For evidence_complete=false only a subset of originals is shown. To inspect a citation ",
+    "request source_id in its project with the same dates and decision context. ",
+    "Use next_after_source as after_source with the same filters to continue. ",
+    "Each call returns up to 128 KiB of JSON. "
 );
 
 fn instructions(bound: bool) -> String {
@@ -39,8 +47,8 @@ fn instructions(bound: bool) -> String {
         concat!(
             "Search all personal work by default. Recall returns scope=all with a projects ",
             "array of separate snapshots. Supply project to get one snapshot. ",
-            "If too_large is true, only project IDs are present. Retry for the ",
-            "relevant project IDs with the same dates and decision. If a task ID is ambiguous, ",
+            "If too_large is true, only project IDs are present. Try a specific query or ",
+            "retry for relevant project IDs with the same filters. If a task ID is ambiguous, ",
             "resolve its project before continuing. Pass next_after_project as after_project ",
             "to continue a project directory."
         )
@@ -147,6 +155,12 @@ fn tools(bound: bool) -> Value {
         "inputSchema":{
             "type":"object", "additionalProperties":false,
             "properties":{
+                "query":{"type":"string","minLength":1,"maxLength":256,
+                    "description":"Literal, case-insensitive text, speaker or source label. Max 256 UTF-8 bytes. Keeps all current answers per matching project."},
+                "source_id":{"type":"string","minLength":1,"maxLength":96,"pattern":"^[a-zA-Z0-9._-]+$",
+                    "description":"One exact source in a specific or fixed project. Omit query and after_source."},
+                "after_source":{"type":"string","minLength":1,"maxLength":96,"pattern":"^[a-zA-Z0-9._-]+$",
+                    "description":"Continue next_after_source within one project using the same filters."},
                 "decision":{"type":"string","enum":["language"],
                             "description":"Include possible language preferences only during that choice."},
                 "as_of":{"type":"string", "format":"date",
@@ -357,19 +371,21 @@ async fn handle(
                         true,
                     )
                 }
-            } else if let Some((lens, choosing_language)) = lens(&args) {
+            } else if let Some(selection) = Selection::parse(&mut args, project.is_some())
+                && let Some((lens, choosing_language)) = lens(&args)
+            {
                 read_result(
                     next_read,
                     async {
                         let snapshots = recall(project, lens).await?;
-                        recall_result(snapshots, choosing_language, project, after)
+                        recall_result(snapshots, choosing_language, project, after, &selection)
                     },
                     "Recall unavailable. Report uncertainty and retry later.",
                 )
                 .await
             } else {
                 tool_result(
-                    "Use optional as_of and known_by dates (YYYY-MM-DD), and decision=language only when choosing a language.",
+                    "Check the date and search fields. Use a literal query of 1 to 256 bytes. Use source_id or after_source only in one project, and source_id without other search fields.",
                     true,
                 )
             }
@@ -427,26 +443,34 @@ fn recall_result(
     choosing_language: bool,
     project: Option<&str>,
     after: Option<&str>,
+    selection: &Selection,
 ) -> Option<Value> {
     if let Some(project) = project {
         let [only]: [Snapshot; 1] = snapshots.try_into().ok()?;
         if only.project != project {
             return None;
         }
-        return Some(snapshot_result(&for_decision(only, choosing_language)));
+        return Some(
+            selection
+                .select(for_decision(only, choosing_language))
+                .page(selection),
+        );
     }
     // Serialize straight into the bounded buffer, without constructing a
     // second unbounded JSON tree containing the entire personal history.
     #[derive(serde::Serialize)]
     struct Personal {
         scope: &'static str,
-        projects: Vec<Snapshot>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search_incomplete: Option<bool>,
+        projects: Vec<View>,
     }
     let personal = Personal {
         scope: "all",
+        search_incomplete: selection.has_search_gap(&snapshots).then_some(true),
         projects: snapshots
             .into_iter()
-            .map(|s| for_decision(s, choosing_language))
+            .filter_map(|s| selection.for_personal(for_decision(s, choosing_language)))
             .collect(),
     };
     if after.is_none()
@@ -457,13 +481,17 @@ fn recall_result(
     directory(
         &personal.projects,
         after,
-        |s| &s.project,
+        |s| &s.snapshot.project,
         |page| {
-            json!({
+            let mut page = json!({
                 "scope":"all", "too_large":true,
-                "project_ids":page.iter().map(|s| &s.project).collect::<Vec<_>>(),
-                "message":"Combined recall exceeds 128 KiB. Call recall with project for each relevant ID and the same filters."
-            })
+                "project_ids":page.iter().map(|s| &s.snapshot.project).collect::<Vec<_>>(),
+                "message":"Combined recall exceeds 128 KiB. Try a specific query or call recall with project for each relevant ID and the same filters."
+            });
+            if personal.search_incomplete.is_some() {
+                page["search_incomplete"] = json!(true);
+            }
+            page
         },
     )
 }
@@ -518,6 +546,21 @@ mod tests {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 "#;
 
+    fn unfiltered(
+        snapshots: Vec<Snapshot>,
+        choosing_language: bool,
+        project: Option<&str>,
+        after: Option<&str>,
+    ) -> Option<Value> {
+        recall_result(
+            snapshots,
+            choosing_language,
+            project,
+            after,
+            &Selection::default(),
+        )
+    }
+
     fn sample(lens: Lens) -> Snapshot {
         Snapshot {
             project: "example".into(),
@@ -565,13 +608,13 @@ mod tests {
             s.summary = crate::summary::summarize(&s.answers);
             s
         });
-        let full = payload(&recall_result(projects.to_vec(), true, None, None).unwrap());
+        let full = payload(&unfiltered(projects.to_vec(), true, None, None).unwrap());
         assert_eq!(full, json!({"scope":"all","projects":projects}));
-        let normal = payload(&recall_result(projects.to_vec(), false, None, None).unwrap());
+        let normal = payload(&unfiltered(projects.to_vec(), false, None, None).unwrap());
         assert!(!normal.to_string().contains("OtherLang"));
         assert_eq!(normal["projects"][0]["answers"][0]["value"], "Rust");
         assert_eq!(normal["projects"][1]["answers"][0]["value"], "Python");
-        assert!(recall_result(projects.to_vec(), false, Some("atlas"), None).is_none());
+        assert!(unfiltered(projects.to_vec(), false, Some("atlas"), None).is_none());
     }
 
     #[test]
@@ -582,7 +625,7 @@ mod tests {
                 ..sample(Lens::default())
             })
             .collect::<Vec<_>>();
-        let first = payload(&recall_result(projects.clone(), false, None, None).unwrap());
+        let first = payload(&unfiltered(projects.clone(), false, None, None).unwrap());
         assert_eq!(first["too_large"], true);
         assert!(first.get("projects").is_none());
         assert_eq!(
@@ -591,8 +634,8 @@ mod tests {
         );
         let cursor = first["next_after_project"].as_str().unwrap();
         assert_eq!(cursor, projects[DIRECTORY_PAGE - 1].project);
-        assert!(recall_result(projects.clone(), false, None, Some("missing")).is_none());
-        let next = payload(&recall_result(projects, false, None, Some(cursor)).unwrap());
+        assert!(unfiltered(projects.clone(), false, None, Some("missing")).is_none());
+        let next = payload(&unfiltered(projects, false, None, Some(cursor)).unwrap());
         assert_eq!(
             next["project_ids"],
             json!([format!("{DIRECTORY_PAGE:096}")])

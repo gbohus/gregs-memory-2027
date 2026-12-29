@@ -8,6 +8,8 @@ The [runtime diagram](docs/gregs-memory-2027-runtime-2026-12-29.png) follows a f
 
 **Use fictional examples only.** No live hook, file watcher, account authentication or remote service is installed. A small English grammar handles the exercises. Simulated intake screens for some sensitive text. It can miss a secret or exclude an ordinary message. The direct lab editor accepts operator-supplied roles and text without that screen. The [project Pages](https://chatgpt.com/space/page_6b33fd8dae3c8191af96af51c880dac4) hold design decisions and [experiment results](https://chatgpt.com/space/page_a8db14a8e3fc8191abc166b63c8bbef2).
 
+If you only remember a name, give the MCP `recall` tool `{"query":"SundialDB"}`. It can locate the original across projects and show a later replacement beside it. Large histories can be read in pages. The [growth comparison](benchmarks/personal-scale/README.md) describes where the earlier reader lost access and what changed.
+
 ## Run a handoff from a terminal
 
 Use a Unix checkout and a regular user. The tested Mac had Rust and Cargo 1.93.1, Python 3.14.3 and PostgreSQL 18.7. Install the PostgreSQL server tools together with the client tools on `PATH` or under `.local/pg/bin`. The launcher creates its own private cluster and Unix socket under `.local`. A short checkout path helps with Unix socket length limits. The first build needs access to the locked Cargo dependencies.

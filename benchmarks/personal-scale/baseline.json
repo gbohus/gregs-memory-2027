@@ -1,0 +1,786 @@
+{
+  "platform": "Darwin arm64",
+  "postgres": "18.7",
+  "python": "3.14.3",
+  "repeats": 7,
+  "tool_limit_bytes": 131072,
+  "note_bytes": 7370,
+  "trials": [
+    {
+      "projects": 1,
+      "choices": 3,
+      "notes": 0,
+      "reference_bytes": 3069,
+      "mode": "inline",
+      "all_work": {
+        "median": {
+          "cold_ms": 36.806,
+          "peak_rss_bytes": 12959744,
+          "tool_bytes": 3069
+        },
+        "samples": [
+          {
+            "cold_ms": 36.743,
+            "peak_rss_bytes": 12926976,
+            "tool_bytes": 3069
+          },
+          {
+            "cold_ms": 35.944,
+            "peak_rss_bytes": 12959744,
+            "tool_bytes": 3069
+          },
+          {
+            "cold_ms": 38.828,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3069
+          },
+          {
+            "cold_ms": 37.396,
+            "peak_rss_bytes": 12976128,
+            "tool_bytes": 3069
+          },
+          {
+            "cold_ms": 36.806,
+            "peak_rss_bytes": 12959744,
+            "tool_bytes": 3069
+          },
+          {
+            "cold_ms": 36.391,
+            "peak_rss_bytes": 12959744,
+            "tool_bytes": 3069
+          },
+          {
+            "cold_ms": 37.391,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3069
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 36.516,
+          "peak_rss_bytes": 12976128,
+          "tool_bytes": 3040
+        },
+        "samples": [
+          {
+            "cold_ms": 36.439,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.607,
+            "peak_rss_bytes": 12910592,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 37.808,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.463,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.388,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.516,
+            "peak_rss_bytes": 12976128,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 37.647,
+            "peak_rss_bytes": 12861440,
+            "tool_bytes": 3040
+          }
+        ],
+        "mode": "inline"
+      }
+    },
+    {
+      "projects": 1,
+      "choices": 3,
+      "notes": 16,
+      "reference_bytes": 127689,
+      "mode": "inline",
+      "all_work": {
+        "median": {
+          "cold_ms": 53.594,
+          "peak_rss_bytes": 13860864,
+          "tool_bytes": 127689
+        },
+        "samples": [
+          {
+            "cold_ms": 56.939,
+            "peak_rss_bytes": 13811712,
+            "tool_bytes": 127689
+          },
+          {
+            "cold_ms": 52.072,
+            "peak_rss_bytes": 13893632,
+            "tool_bytes": 127689
+          },
+          {
+            "cold_ms": 58.336,
+            "peak_rss_bytes": 13844480,
+            "tool_bytes": 127689
+          },
+          {
+            "cold_ms": 54.297,
+            "peak_rss_bytes": 13877248,
+            "tool_bytes": 127689
+          },
+          {
+            "cold_ms": 47.351,
+            "peak_rss_bytes": 13860864,
+            "tool_bytes": 127689
+          },
+          {
+            "cold_ms": 53.0,
+            "peak_rss_bytes": 13877248,
+            "tool_bytes": 127689
+          },
+          {
+            "cold_ms": 53.594,
+            "peak_rss_bytes": 13746176,
+            "tool_bytes": 127689
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 56.995,
+          "peak_rss_bytes": 13844480,
+          "tool_bytes": 127660
+        },
+        "samples": [
+          {
+            "cold_ms": 58.568,
+            "peak_rss_bytes": 13828096,
+            "tool_bytes": 127660
+          },
+          {
+            "cold_ms": 56.663,
+            "peak_rss_bytes": 13893632,
+            "tool_bytes": 127660
+          },
+          {
+            "cold_ms": 75.062,
+            "peak_rss_bytes": 13877248,
+            "tool_bytes": 127660
+          },
+          {
+            "cold_ms": 64.747,
+            "peak_rss_bytes": 13877248,
+            "tool_bytes": 127660
+          },
+          {
+            "cold_ms": 56.995,
+            "peak_rss_bytes": 13844480,
+            "tool_bytes": 127660
+          },
+          {
+            "cold_ms": 51.646,
+            "peak_rss_bytes": 13844480,
+            "tool_bytes": 127660
+          },
+          {
+            "cold_ms": 52.602,
+            "peak_rss_bytes": 13828096,
+            "tool_bytes": 127660
+          }
+        ],
+        "mode": "inline"
+      }
+    },
+    {
+      "projects": 1,
+      "choices": 3,
+      "notes": 17,
+      "reference_bytes": 135479,
+      "mode": "directory",
+      "all_work": {
+        "median": {
+          "cold_ms": 47.843,
+          "peak_rss_bytes": 13434880,
+          "tool_bytes": 180
+        },
+        "samples": [
+          {
+            "cold_ms": 52.377,
+            "peak_rss_bytes": 13451264,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 52.159,
+            "peak_rss_bytes": 13434880,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 46.605,
+            "peak_rss_bytes": 13484032,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 47.843,
+            "peak_rss_bytes": 13385728,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 47.347,
+            "peak_rss_bytes": 13402112,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 47.614,
+            "peak_rss_bytes": 13418496,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 48.147,
+            "peak_rss_bytes": 13451264,
+            "tool_bytes": 180
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 41.454,
+          "peak_rss_bytes": 13303808,
+          "tool_bytes": 58
+        },
+        "samples": [
+          {
+            "cold_ms": 46.416,
+            "peak_rss_bytes": 13303808,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 54.279,
+            "peak_rss_bytes": 13336576,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 40.836,
+            "peak_rss_bytes": 13320192,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 40.646,
+            "peak_rss_bytes": 13320192,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 40.699,
+            "peak_rss_bytes": 13303808,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 41.454,
+            "peak_rss_bytes": 13271040,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 58.185,
+            "peak_rss_bytes": 13303808,
+            "tool_bytes": 58
+          }
+        ],
+        "mode": "explicit_error"
+      }
+    },
+    {
+      "projects": 1,
+      "choices": 3,
+      "notes": 20,
+      "reference_bytes": 158849,
+      "mode": "directory",
+      "all_work": {
+        "median": {
+          "cold_ms": 41.544,
+          "peak_rss_bytes": 13369344,
+          "tool_bytes": 180
+        },
+        "samples": [
+          {
+            "cold_ms": 41.63,
+            "peak_rss_bytes": 13352960,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 47.346,
+            "peak_rss_bytes": 13369344,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 41.63,
+            "peak_rss_bytes": 13303808,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 41.053,
+            "peak_rss_bytes": 13434880,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 41.544,
+            "peak_rss_bytes": 13336576,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 41.003,
+            "peak_rss_bytes": 13402112,
+            "tool_bytes": 180
+          },
+          {
+            "cold_ms": 41.262,
+            "peak_rss_bytes": 13385728,
+            "tool_bytes": 180
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 42.865,
+          "peak_rss_bytes": 13336576,
+          "tool_bytes": 58
+        },
+        "samples": [
+          {
+            "cold_ms": 40.411,
+            "peak_rss_bytes": 13385728,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 42.056,
+            "peak_rss_bytes": 13369344,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 42.297,
+            "peak_rss_bytes": 13369344,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 44.744,
+            "peak_rss_bytes": 13287424,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 42.865,
+            "peak_rss_bytes": 13320192,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 44.611,
+            "peak_rss_bytes": 13336576,
+            "tool_bytes": 58
+          },
+          {
+            "cold_ms": 43.641,
+            "peak_rss_bytes": 13320192,
+            "tool_bytes": 58
+          }
+        ],
+        "mode": "explicit_error"
+      }
+    },
+    {
+      "projects": 20,
+      "choices": 60,
+      "notes": 0,
+      "reference_bytes": 60848,
+      "mode": "inline",
+      "all_work": {
+        "median": {
+          "cold_ms": 67.452,
+          "peak_rss_bytes": 13877248,
+          "tool_bytes": 60848
+        },
+        "samples": [
+          {
+            "cold_ms": 68.714,
+            "peak_rss_bytes": 13877248,
+            "tool_bytes": 60848
+          },
+          {
+            "cold_ms": 69.337,
+            "peak_rss_bytes": 13877248,
+            "tool_bytes": 60848
+          },
+          {
+            "cold_ms": 67.452,
+            "peak_rss_bytes": 13893632,
+            "tool_bytes": 60848
+          },
+          {
+            "cold_ms": 61.911,
+            "peak_rss_bytes": 13860864,
+            "tool_bytes": 60848
+          },
+          {
+            "cold_ms": 66.768,
+            "peak_rss_bytes": 13762560,
+            "tool_bytes": 60848
+          },
+          {
+            "cold_ms": 68.373,
+            "peak_rss_bytes": 13910016,
+            "tool_bytes": 60848
+          },
+          {
+            "cold_ms": 62.686,
+            "peak_rss_bytes": 13926400,
+            "tool_bytes": 60848
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 38.522,
+          "peak_rss_bytes": 12959744,
+          "tool_bytes": 3040
+        },
+        "samples": [
+          {
+            "cold_ms": 38.947,
+            "peak_rss_bytes": 12926976,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 38.522,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 39.652,
+            "peak_rss_bytes": 13008896,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 38.903,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 37.118,
+            "peak_rss_bytes": 12959744,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.76,
+            "peak_rss_bytes": 12894208,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.479,
+            "peak_rss_bytes": 12976128,
+            "tool_bytes": 3040
+          }
+        ],
+        "mode": "inline"
+      }
+    },
+    {
+      "projects": 43,
+      "choices": 129,
+      "notes": 0,
+      "reference_bytes": 130791,
+      "mode": "inline",
+      "all_work": {
+        "median": {
+          "cold_ms": 90.634,
+          "peak_rss_bytes": 14336000,
+          "tool_bytes": 130791
+        },
+        "samples": [
+          {
+            "cold_ms": 101.913,
+            "peak_rss_bytes": 14286848,
+            "tool_bytes": 130791
+          },
+          {
+            "cold_ms": 85.918,
+            "peak_rss_bytes": 14254080,
+            "tool_bytes": 130791
+          },
+          {
+            "cold_ms": 90.634,
+            "peak_rss_bytes": 14467072,
+            "tool_bytes": 130791
+          },
+          {
+            "cold_ms": 90.68,
+            "peak_rss_bytes": 14417920,
+            "tool_bytes": 130791
+          },
+          {
+            "cold_ms": 98.304,
+            "peak_rss_bytes": 14286848,
+            "tool_bytes": 130791
+          },
+          {
+            "cold_ms": 90.54,
+            "peak_rss_bytes": 14336000,
+            "tool_bytes": 130791
+          },
+          {
+            "cold_ms": 90.326,
+            "peak_rss_bytes": 14450688,
+            "tool_bytes": 130791
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 38.989,
+          "peak_rss_bytes": 13008896,
+          "tool_bytes": 3040
+        },
+        "samples": [
+          {
+            "cold_ms": 38.989,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 39.595,
+            "peak_rss_bytes": 13025280,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 40.35,
+            "peak_rss_bytes": 13008896,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 37.858,
+            "peak_rss_bytes": 13008896,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 38.92,
+            "peak_rss_bytes": 12976128,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 39.441,
+            "peak_rss_bytes": 13008896,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 38.399,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          }
+        ],
+        "mode": "inline"
+      }
+    },
+    {
+      "projects": 44,
+      "choices": 132,
+      "notes": 0,
+      "reference_bytes": 133832,
+      "mode": "directory",
+      "all_work": {
+        "median": {
+          "cold_ms": 89.302,
+          "peak_rss_bytes": 13795328,
+          "tool_bytes": 997
+        },
+        "samples": [
+          {
+            "cold_ms": 89.302,
+            "peak_rss_bytes": 13795328,
+            "tool_bytes": 997
+          },
+          {
+            "cold_ms": 85.284,
+            "peak_rss_bytes": 13795328,
+            "tool_bytes": 997
+          },
+          {
+            "cold_ms": 90.901,
+            "peak_rss_bytes": 13811712,
+            "tool_bytes": 997
+          },
+          {
+            "cold_ms": 87.137,
+            "peak_rss_bytes": 13795328,
+            "tool_bytes": 997
+          },
+          {
+            "cold_ms": 82.47,
+            "peak_rss_bytes": 13778944,
+            "tool_bytes": 997
+          },
+          {
+            "cold_ms": 101.454,
+            "peak_rss_bytes": 13746176,
+            "tool_bytes": 997
+          },
+          {
+            "cold_ms": 98.759,
+            "peak_rss_bytes": 13746176,
+            "tool_bytes": 997
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 36.711,
+          "peak_rss_bytes": 12959744,
+          "tool_bytes": 3040
+        },
+        "samples": [
+          {
+            "cold_ms": 50.75,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 37.307,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.651,
+            "peak_rss_bytes": 12976128,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 35.929,
+            "peak_rss_bytes": 12959744,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.711,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 35.291,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 37.228,
+            "peak_rss_bytes": 12910592,
+            "tool_bytes": 3040
+          }
+        ],
+        "mode": "inline"
+      }
+    },
+    {
+      "projects": 100,
+      "choices": 300,
+      "notes": 0,
+      "reference_bytes": 304128,
+      "mode": "directory",
+      "all_work": {
+        "median": {
+          "cold_ms": 137.21,
+          "peak_rss_bytes": 14188544,
+          "tool_bytes": 2061
+        },
+        "samples": [
+          {
+            "cold_ms": 125.961,
+            "peak_rss_bytes": 14155776,
+            "tool_bytes": 2061
+          },
+          {
+            "cold_ms": 135.265,
+            "peak_rss_bytes": 14221312,
+            "tool_bytes": 2061
+          },
+          {
+            "cold_ms": 137.152,
+            "peak_rss_bytes": 14139392,
+            "tool_bytes": 2061
+          },
+          {
+            "cold_ms": 138.366,
+            "peak_rss_bytes": 14188544,
+            "tool_bytes": 2061
+          },
+          {
+            "cold_ms": 139.096,
+            "peak_rss_bytes": 14270464,
+            "tool_bytes": 2061
+          },
+          {
+            "cold_ms": 137.21,
+            "peak_rss_bytes": 14123008,
+            "tool_bytes": 2061
+          },
+          {
+            "cold_ms": 138.836,
+            "peak_rss_bytes": 14221312,
+            "tool_bytes": 2061
+          }
+        ]
+      },
+      "named_project": {
+        "median": {
+          "cold_ms": 36.11,
+          "peak_rss_bytes": 12943360,
+          "tool_bytes": 3040
+        },
+        "samples": [
+          {
+            "cold_ms": 55.651,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.406,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 35.977,
+            "peak_rss_bytes": 12992512,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 35.339,
+            "peak_rss_bytes": 12894208,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.692,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 36.11,
+            "peak_rss_bytes": 12943360,
+            "tool_bytes": 3040
+          },
+          {
+            "cold_ms": 35.755,
+            "peak_rss_bytes": 12959744,
+            "tool_bytes": 3040
+          }
+        ],
+        "mode": "inline"
+      },
+      "full_scan": {
+        "calls": 101,
+        "matched_projects": 1,
+        "cold_ms": 5253.065,
+        "peak_rss_bytes": 14532608,
+        "tool_bytes": 306061
+      }
+    }
+  ],
+  "binary_sha256": "0714d5de495641cda1239b70523dc1ee9b2a816c3e28812be3c7f5d5b7aea689"
+}

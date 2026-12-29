@@ -25,6 +25,8 @@ Select only the measures that answer the request. Define the unit, denominator, 
 
 ## Make the outcome checkable
 
+Measure progress by the behavior Greg can rely on. A passing count alone says little. Before adding coverage, state a risk or open decision, check whether existing evidence resolves it and skip duplicate work.
+
 For example, give a lead’s question about one engine and an explicit choice of a database to the first agent. Ask a second agent what was chosen. A correct database name with an invented reason fails the attribution check. A correct answer obtained only after prompting for recall fails the unprompted-use check.
 
 Report the proposed milestone, how to observe it, what would block acceptance and what decision the result informs. When deciding readiness, surface missing evidence and critical failures individually. A high average cannot excuse an access violation. If Greg has not set a threshold, propose one with its rationale or propose a baseline run first.

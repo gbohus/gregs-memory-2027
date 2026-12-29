@@ -88,7 +88,7 @@ impl Gm {
     fn read(&mut self, id: u32, name: &str, args: Value) -> Result<Value> {
         let reply = self.request(id, "tools/call", json!({"name":name,"arguments":args}))?;
         let result = &reply["result"];
-        assert_eq!(result["isError"], false);
+        assert_eq!(result["isError"], false, "{name} request {id} failed");
         let contents = result["content"].as_array().context("missing content")?;
         assert_eq!(contents.len(), 1);
         assert_eq!(contents[0]["type"], "text");
@@ -163,7 +163,21 @@ fn cli_receipt_precedes_processing_and_survives_a_new_process() -> Result<()> {
     let queued = cli(&command)?;
     assert_eq!(queued["pending"], 1);
     assert_eq!(queued["answers"], json!([]));
+    // A targeted search must distinguish "not ready" from a negative lookup,
+    // without returning unprocessed text or identifying an unmatched group.
+    let mut reader = Gm::mcp(None)?;
+    let hit = reader.recall(1, json!({"query":"ForestDB"}))?;
+    assert_eq!(hit["projects"], json!([]));
+    assert_eq!(hit["search_incomplete"], true);
+    assert!(!hit.to_string().contains(project));
     cli(&["worker", "--drain"])?;
+    let ready = reader.recall(2, json!({"query":"ForestDB"}))?;
+    assert!(
+        project_in(&ready, project)?["answers"]
+            .to_string()
+            .contains("ForestDB")
+    );
+    reader.close()?;
     let complete = cli(&command)?;
     assert_eq!(complete["pending"], 0);
     assert_eq!(complete["failed"], 0);
@@ -289,6 +303,11 @@ fn personal_recall_keeps_identical_source_ids_in_their_own_projects() -> Result<
         let fields = &tool["inputSchema"]["properties"];
         assert_eq!(fields["project"]["type"], "string");
         assert!(fields.get("role").is_none());
+        if tool["name"] == "recall" {
+            for field in ["query", "source_id", "after_source"] {
+                assert_eq!(fields[field]["type"], "string");
+            }
+        }
     }
 
     let all = cli(&["recall"])?;
@@ -338,6 +357,10 @@ fn personal_recall_keeps_identical_source_ids_in_their_own_projects() -> Result<
     let after = client.recall(7, json!({}))?;
     assert_eq!(after["scope"], "all");
     assert!(!after.to_string().contains("EmberDB"));
+    // Withdrawing an original also hides its group in an old directory.
+    let then = cli(&["recall", "--known-by", "2027-01-03"])?;
+    assert!(!then.to_string().contains(first));
+    assert_eq!(project_in(&then, second)?["evidence"][0]["source_id"], "L3");
     let hidden = client.recall(8, json!({"project":first}))?;
     for field in ["evidence", "answers", "summary"] {
         assert_eq!(hidden[field], json!([]));
@@ -359,6 +382,131 @@ fn personal_recall_keeps_identical_source_ids_in_their_own_projects() -> Result<
         assert!(!denied.to_string().contains(forbidden));
     }
     assert!(client.close()?.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
+fn matching_an_old_source_preserves_the_latest_choice_and_rechecks_access() -> Result<()> {
+    let project = "lantern-a0101130";
+    let control = "lantern-a0101131";
+    let origin = json!({
+        "app":"Fictional Codex", "workspace_id":"local", "workspace":"Fictional workspace",
+        "project_id":project, "project":"Lantern", "conversation_id":"lab-a0101130",
+        "conversation":"Saffron harbor", "message_id":"L3"
+    });
+    capture_at(project, "SundialDB", Some(&origin))?;
+    capture(control, "AstrolabeDB")?;
+    let mut writer = Gm::start(&["capture"])?;
+    writer.send(json!({
+        "request_id":"publish-l4", "message":{
+            "project":project,"source_id":"L4","revision":1,"speaker":"Riley","role":"lead",
+            "said_on":"2027-01-04","learned_on":"2027-01-04",
+            "text":"We changed the database to CompassDB."
+        }
+    }))?;
+    writer.close()?;
+    cli(&["worker", "--drain"])?;
+
+    let mut client = Gm::mcp(None)?;
+    let mut bound = Gm::mcp(Some(project))?;
+    let query = json!({"query":"sunDIALdb"});
+    let selector = json!({"project":project,"source_id":"L3"});
+    let result = client.recall(2, query.clone())?;
+    assert_eq!(result["projects"].as_array().unwrap().len(), 1);
+    let hit = project_in(&result, project)?;
+    assert_eq!(hit["evidence_complete"], false);
+    assert_eq!(hit["evidence"].as_array().unwrap().len(), 1);
+    assert_eq!(hit["evidence"][0]["source_id"], "L3");
+    assert!(
+        hit["evidence"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("SundialDB")
+    );
+    let choice = hit["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|answer| answer["key"] == "database")
+        .unwrap();
+    assert_eq!(choice["value"], "CompassDB");
+    assert_eq!(choice["status"], "confirmed");
+    assert_eq!(choice["citations"][0]["source_id"], "L4");
+    let full = bound.recall(2, json!({}))?;
+    assert_eq!(hit["answers"], full["answers"]);
+    assert_eq!(hit["summary"], full["summary"]);
+
+    let provenance = client.recall(3, json!({"query":"SAFFRON HARBOR"}))?;
+    for selected in [
+        project_in(&provenance, project)?.clone(),
+        client.recall(4, selector.clone())?,
+        bound.recall(3, json!({"source_id":"L3"}))?,
+    ] {
+        assert_eq!(selected["evidence"], hit["evidence"]);
+        assert_eq!(selected["answers"], hit["answers"]);
+    }
+    let speaker = client.recall(5, json!({"project":project,"query":"rILeY"}))?;
+    assert_eq!(speaker["evidence"], full["evidence"]);
+    let other = json!({"project":control,"source_id":"L3"});
+    let untouched = client.recall(6, other.clone())?;
+    assert!(untouched.to_string().contains("AstrolabeDB"));
+    assert!(!untouched.to_string().contains("SundialDB"));
+    for (id, literal) in [(7, "Sundial.B"), (8, "Sundial_%")] {
+        assert_eq!(
+            client.recall(id, json!({"query":literal}))?["projects"],
+            json!([])
+        );
+    }
+
+    let then = json!({"project":project,"query":"SundialDB","known_by":"2027-01-03"});
+    let historical = client.recall(9, then.clone())?;
+    assert!(historical["answers"].to_string().contains("SundialDB"));
+    assert!(!historical.to_string().contains("CompassDB"));
+
+    cli(&["revoke", "--project", project, "--source-id", "L3"])?;
+    assert_eq!(client.recall(10, query)?["projects"], json!([]));
+    let absent = bound.recall(4, json!({"source_id":"absent"}))?;
+    assert_eq!(absent["evidence"], json!([]));
+    assert!(!absent.to_string().contains("SundialDB"));
+    assert!(absent.to_string().contains("CompassDB"));
+    assert_eq!(client.recall(11, selector)?, absent);
+    assert_eq!(bound.recall(5, json!({"source_id":"L3"}))?, absent);
+    assert_eq!(bound.recall(6, json!({"query":"SundialDB"}))?, absent);
+    assert_eq!(client.recall(12, other)?, untouched);
+    let hidden = client.recall(13, then)?;
+    for field in ["evidence", "answers", "summary"] {
+        assert_eq!(hidden[field], json!([]));
+    }
+    assert_eq!(
+        client.recall(14, json!({"query":"Saffron harbor"}))?["projects"],
+        json!([])
+    );
+    client.close()?;
+    bound.close()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
+fn personal_recall_rejects_ambiguous_or_invalid_selectors() -> Result<()> {
+    let mut client = Gm::mcp(None)?;
+    for (id, args) in [
+        (
+            2,
+            json!({"project":"lantern","query":"Riley","source_id":"L3"}),
+        ),
+        (3, json!({"after_source":"L3"})),
+        (4, json!({"source_id":"L3"})),
+        (5, json!({"query":""})),
+        (6, json!({"query":"é".repeat(129)})),
+    ] {
+        let reply = client.request(id, "tools/call", json!({"name":"recall","arguments":args}))?;
+        assert_eq!(reply["result"]["isError"], true, "accepted {args}");
+    }
+    let boundary = client.recall(7, json!({"query":"é".repeat(128)}))?;
+    assert_eq!(boundary["projects"], json!([]));
+    client.close()?;
     Ok(())
 }
 
@@ -521,6 +669,34 @@ fn only_a_related_choice_surfaces_a_pattern_and_never_as_a_rule() -> Result<()> 
     assert_eq!(after["answers"][0]["key"], "default.language.new_services");
     assert_eq!(after["answers"][0]["status"], "confirmed");
     assert!(!after.to_string().contains("Rust"));
+
+    // A text match or exact source ID must not bypass the same presentation rule.
+    let mut personal = Gm::mcp(None)?;
+    let mut query = json!({"known_by":"2027-01-04","query":"usually prefer Rust"});
+    let quiet = personal.recall(2, query.clone())?;
+    assert!(
+        !quiet["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["project"] == project)
+    );
+    let mut selector = json!({"known_by":"2027-01-04","source_id":"p2"});
+    let hidden = client.recall(5, selector.clone())?;
+    assert_eq!(hidden["evidence"], json!([]));
+    assert!(!hidden.to_string().contains("Rust"));
+    query["decision"] = json!("language");
+    selector["decision"] = json!("language");
+    let visible = personal.recall(3, query)?;
+    for hit in [
+        project_in(&visible, project)?.clone(),
+        client.recall(6, selector)?,
+    ] {
+        assert_eq!(hit["answers"], related["answers"]);
+        assert_eq!(hit["evidence"].as_array().unwrap().len(), 1);
+        assert_eq!(hit["evidence"][0]["source_id"], "p2");
+    }
+    personal.close()?;
     client.close()?;
     Ok(())
 }

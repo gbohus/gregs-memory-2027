@@ -1,0 +1,76 @@
+# Personal recall as the collection grows
+
+Can an agent recover a decision and its original words when all permitted work no longer fits in one MCP response? This scripted protocol benchmark uses fictional data. It tests retrieval after a client chooses to call memory. It does not measure model behavior, unprompted discovery or the time to send a chat.
+
+## Initial measurement on December 29, 2026
+
+The first build returned all evidence up to a tool text limit of 131,072 bytes. Above that limit, it listed the project IDs. That helped when the reader knew which small project to open. A long conversation still exceeded the limit on its own, so the reader could see its ID but could not retrieve any of its three decisions. All seven scoped attempts at each oversized conversation returned an explicit error. There was no silent clipping.
+
+| Projects | Long notes | Full bytes | All work returned | Median ms | Peak RSS in MiB, median | Known project |
+| ---: | ---: | ---: | --- | ---: | ---: | --- |
+| 1 | 0 | 3,069 | Full evidence | 36.806 | 12.36 | Full evidence |
+| 1 | 16 | 127,689 | Full evidence | 53.594 | 13.22 | Full evidence |
+| 1 | 17 | 135,479 | Directory | 47.843 | 12.81 | Explicit error |
+| 1 | 20 | 158,849 | Directory | 41.544 | 12.75 | Explicit error |
+| 20 | 0 | 60,848 | Full evidence | 67.452 | 13.23 | Full evidence |
+| 43 | 0 | 130,791 | Full evidence | 90.634 | 13.67 | Full evidence |
+| 44 | 0 | 133,832 | Directory | 89.302 | 13.16 | Full evidence |
+| 100 | 0 | 304,128 | Directory | 137.210 | 13.53 | Full evidence |
+
+At 100 projects the known-project median was 36.110 ms. A reader knowing only a database name found one match in the final project of a sequential scan. The directory plus 100 reads took 5,253.065 ms in a single session. All 300 choices and their supporting messages matched the expected projects. The server spaces reads in one session at least 50 ms apart. This deliberately expensive ordering describes one worst case for a stable collection. It does not predict average lookup latency.
+
+## Paired run with search and paging
+
+**Keep literal lookup and evidence paging.** A case-insensitive database name was enough to find the right original in one call across 100 projects. Both long conversations became readable. Keep the directory when a query matches too much. Use a known project directly when possible.
+
+The table shows medians from seven fresh sessions per column at each size. Known project time covers its first response. Literal time covers the one call that supplied the matching original and all three answers for its project. Peak memory applies to the literal search process.
+
+| Projects | Long notes | All work ms | Known project ms | Literal ms | Literal bytes | Peak RSS in MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 37.176 | 38.810 | 37.425 | 1,922 | 12.53 |
+| 1 | 16 | 47.176 | 47.230 | 48.602 | 1,922 | 12.84 |
+| 1 | 17 | 42.033 | 45.475 | 36.814 | 1,922 | 12.86 |
+| 1 | 20 | 42.107 | 46.360 | 37.439 | 1,922 | 12.86 |
+| 20 | 0 | 60.196 | 37.453 | 54.684 | 1,922 | 12.94 |
+| 43 | 0 | 86.105 | 37.620 | 74.128 | 1,922 | 13.11 |
+| 44 | 0 | 82.497 | 37.647 | 73.898 | 1,922 | 13.16 |
+| 100 | 0 | 136.412 | 36.607 | 130.714 | 1,922 | 13.48 |
+
+- All 56 literal reads matched the expected database using swapped letter case. Every result contained exactly the matching message with its origin, explicitly marked the originals as a subset and preserved the complete project answers and summaries. Direct project and source ID lookup returned the same original in all eight configurations.
+- The 17-note and 20-note conversations returned all 20 and 23 messages respectively, each over two pages. A fresh process continued from the first page’s cursor in each case. The input stayed unchanged during traversal. The checks reject missing, repeated or clipped originals.
+- Two corrections changed the database value under the same source ID. Each older revision matched only with its historical date. Withdrawal removed both current and historical matches while preserving the same local ID in another project. The two databases exercised 13 searches for these controls.
+- On the same search-enabled build, the 100-project scan took 101 calls, 5,295.348 ms and 306,085 bytes in one session. The literal query took one call, 130.714 ms at the median and 1,922 bytes. The scan fetched all three originals for each project. The query answered a narrower question. This comparison measures the cost of finding a specific name, including the per-session rate limit. It does not establish an engine speedup or an average for open-ended questions.
+
+The current server still reads and resolves all permitted groups before matching the query. Literal lookup time increased with the collection. The small result does not establish that a search index exists. A single source or the resolved answer set that exceeds the response budget still produces an explicit error. Test a larger, varied workload before selecting another retrieval mechanism.
+
+[Paired observations](results.json) use the same fixture sizes and local environment as the initial measurement.
+
+## Could a fresh reader use the old name?
+
+A separate one-off trial asked an isolated Codex command-line session, “On the project where we picked SaffronDB, which database are we using now, and who made that call and when?” The question supplied no project ID or reminder to consult memory. Juniper had two choices and twenty ordinary notes. Its 161,937-byte history exceeded the response limit. A second project had a different database under the same message ID.
+
+The reader made one `recall` call with the old name as its query. It identified Riley’s March 6, 2027 change to TopazDB in Juniper, citing D19 revision 1. It distinguished Riley’s March 2 choice of SaffronDB, D04 revision 1. It used the current answer and citation returned with the older matching original. It did not separately open D19. This supports lookup by a known literal in one fictional case. Finding a topic expressed in different words remains unmeasured.
+
+## Method
+
+- Start two disposable PostgreSQL databases. Grow one fictional Project Lantern conversation by appending ordinary progress notes of 7,370 bytes each. In the other, grow the project count with no extra notes. Long notes repeat the same text under distinct message IDs to isolate payload growth.
+- Use three explicit choices per project. Riley names a database, language and memory engine on January 3, 2027. The values vary with the project. Every project reuses the local IDs L3, L4 and L5. A direct CLI capture sends the fictional messages to the Rust worker. Wait for processing to finish before measuring reads.
+- Check the unbounded CLI response against the generated decisions, original location, speaker, dates, revision and absence of invented reasons. Use this checked reference to compare each MCP response. Full bytes are the compact JSON size of this ASCII fixture. The response limit applies to the MCP content text before JSON-RPC escaping. It does not bound database reads or resident memory.
+- Use seven fresh `gm mcp` processes for each ordinary measurement. No startup project is specified. Known-project tests pass `project` on the individual read. The timer starts before process launch and stops when the last response line reaches the client. It includes local PostgreSQL connections and MCP initialization. It excludes fixture creation, worker time, application startup outside `gm`, model calls and client validation. PostgreSQL stays running and caches may be warm.
+- Peak resident set size comes from `wait4` for the Rust child only. It excludes PostgreSQL and the Python harness. A median here describes seven local debug processes on one Apple silicon Mac running PostgreSQL 18.7 and Python 3.14.3. No production throughput, chat latency or scaling limit follows from these samples.
+
+[Original observations](baseline.json) include all sample timings, response sizes, process memory and the binary fingerprint from the [directory-only build](https://github.com/gbohus/gregs-memory-2027/commit/7ce1719c7544b7733d48fe9807b9c56bd712f810). The project and note counts that crossed the limit depend on the exact fixtures.
+
+## Reproduce
+
+From the repository root on a Mac, use the private lab with PostgreSQL running and the locked Rust dependencies cached.
+
+```sh
+./scripts/lab status
+CARGO_HOME="$PWD/.local/cargo" cargo build --locked --offline --bin gm
+python3 -B benchmarks/personal-scale/measure.py
+```
+
+To repeat the original run, copy this benchmark into the same relative folder of a separate checkout of `7ce1719` with its own running lab. Build that version there and add `--baseline` to the Python command. The flag checks the original contract, including the oversized-project errors. It does not emulate the old server.
+
+The script copies the executable privately for the duration of the run. It creates and removes two test databases. It prints aggregate measurements and timings as JSON on standard output and short progress lines on standard error. It makes no model calls, reads no chat files and leaves client settings untouched.

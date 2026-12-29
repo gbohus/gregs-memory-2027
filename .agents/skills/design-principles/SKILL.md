@@ -19,6 +19,8 @@ A clear decision establishes its own authority within scope without a second con
 
 ## Apply the relevant principles
 
+- **Use tests where they add value.** Protect a consequential user outcome, such as a correction being respected or a withdrawn source staying hidden. Base expectations on the decision or original evidence. Skip checks that simply restate what the code already does.
+
 - **Distinguish evidence from inference.** Identify who said what, their authority, the project, date and source revision. Twenty agents repeating a recommendation still supply one original account. Keep a proposed rule provisional and scoped until Greg confirms it.
 - **Keep history intelligible.** Separate when something became true from when the system learned it. A handover changes the owner going forward. A correction fixes a mistaken earlier account. Preserve the difference and flag equally authoritative conflicts.
 - **Recheck affected work.** A plan can rely on a search that found no blockers. Retain the scope and time of that check. A new blocker should flag that plan for review. An inaccessible register leaves the answer uncertain.

@@ -9,6 +9,8 @@ Turn the request into a falsifiable question tied to the relevant principle and 
 
 ## Match the evidence to the question
 
+Before adding a test, identify a plausible failure that matters to Greg or a decision the result could change. Derive the expected behavior from the goal or original evidence. Reuse an existing check when it already answers the question. Skip tests that mirror the implementation or only confirm work already done. Report the failure prevented, decision informed or uncertainty that remains. For a regression, use the smallest counterexample that exposed the bad behavior. For a comparison, choose the result that would change the recommendation before running it.
+
 - For a capability claim, check the relevant version and primary documentation or owning code. Distinguish documented support, observed behavior in this environment and an inference about Greg’s workload.
 - For a performance or quality claim, define the baseline, one change, expected answers and evaluation measures before looking at results. If asked for a plan, stop at the plan. If asked to run a comparison, run the feasible authorized checks and report any untested part.
 - For a failure, reproduce the smallest case and locate the first wrong step. Separate missed capture, unfinished processing, skipped recall, bad retrieval, unsupported interpretation and incorrect continuation.
