@@ -1,6 +1,8 @@
 # Greg’s Memory 2027
 
-Build a new personal memory service that Greg can use across Codex, Claude and Gemini. It should run in the cloud while his computer is offline and preserve usable history when it moves to another host. Greg chose PostgreSQL for this project on December 29, 2026. Hosting, the memory engine, model, retrieval extensions and capture policy remain open unless Greg makes a later decision.
+Build a new personal memory service that Greg can use across Codex, Claude and Gemini. On December 29, 2026, Greg chose Rust and PostgreSQL, starting locally on his Mac. Later, host it so it works while his Mac is offline and preserve usable history when it moves to another host. A fresh agent should find permitted evidence without prompting, explain what changed and continue the right work once. The host, memory engine, model, retrieval extensions and capture policy remain open unless Greg makes a later decision.
+
+On December 29, Greg also decided that the service should process memory in the background without interrupting the conversation. A clear decision from Greg in an enabled source is trusted within its stated scope without a second confirmation. Occasional acknowledgments are welcome. Keep ambiguous statements provisional. Whether an inferred pattern can become a standing preference on its own remains open.
 
 ## Choose a skill by the question
 
@@ -22,6 +24,10 @@ For a mixed request, identify the constraints, define any missing success criter
 
 ## Design sources
 
-The skills stand on their own. For current project details, consult the relevant private Page when available. If a newer instruction changes a decision, flag the difference where it affects the work.
+For design, planning and implementation, start with Project home for dated decisions and Plans and goals for the current milestone and acceptance criteria. Read the design brief for intent, Design and architecture for proposed mechanisms, and How we build and how memory learns for evaluation and approval boundaries. Use native Pages when available. If unavailable, flag any material uncertainty and use the current request and confirmed decisions above. Keep test answers out of blind evaluation sessions.
+
+When Greg confirms a change, keep its date and scope consistent on the home Page and the affected detail Page. Flag conflicts with newer instructions. A proposal or a benchmark result alone does not change the goal.
+
+[How we build and how memory learns](https://chatgpt.com/space/page_498a274a7d9c8191af2ebae8fa8ce5ee)
 
 [Project home](https://chatgpt.com/space/page_6b33fd8dae3c8191af96af51c880dac4) · [2027 design brief](https://chatgpt.com/space/page_6eb9135bbac08191b68633bb6d9b6200) · [Plans and goals](https://chatgpt.com/space/page_6e40136d1e08819187b187db2e1f9a87) · [Design and architecture](https://chatgpt.com/space/page_fc8f7aabefec8191a393052c2b09ed0c)
