@@ -181,6 +181,56 @@ pub(crate) async fn endings(
     Ok(limits)
 }
 
+/// History pages are ordered by observation date, revision and scoped identity.
+/// The cursor only locates an already-visible result, never grants access.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceRequest {
+    pub project: Option<String>,
+    pub query: Option<String>,
+    pub source_id: Option<String>,
+    pub revision: Option<i32>,
+    pub cursor: Option<String>,
+}
+
+impl TraceRequest {
+    pub(crate) fn validate(&self) -> Result<Option<(&str, &str, i32)>> {
+        if let Some(id) = self.project.as_deref() {
+            valid_id(id)?;
+        }
+        match (self.query.as_deref(), self.source_id.as_deref()) {
+            (Some(q), None)
+                if (3..=256).contains(&q.trim().len()) && q.len() <= 256
+                    && !q.chars().any(char::is_control) && self.revision.is_none() => {}
+            (None, Some(id)) if self.project.is_some() && self.revision.is_none_or(|r| r>0) => valid_id(id)?,
+            _ => return Err(LabError::Invalid(
+                "Specify a topic of 3 to 256 bytes, or one project and source ID with an optional positive revision.",
+            ).into()),
+        }
+        let Some(cursor) = self.cursor.as_deref() else {
+            return Ok(None);
+        };
+        let invalid = || LabError::Invalid("Restart the history search with the original filters.");
+        let mut fields = cursor.split(':');
+        let project = fields.next().ok_or_else(invalid)?;
+        let source = fields.next().ok_or_else(invalid)?;
+        let raw = fields.next().ok_or_else(invalid)?;
+        let rev = raw.parse::<i32>().map_err(|_| invalid())?;
+        if fields.next().is_some()
+            || valid_id(project).is_err()
+            || valid_id(source).is_err()
+            || rev <= 0
+            || rev.to_string() != raw
+            || self.revision.is_some()
+            || self.project.as_deref().is_some_and(|p| p != project)
+            || self.source_id.as_deref().is_some_and(|s| s != source)
+        {
+            return Err(invalid().into());
+        }
+        Ok(Some((project, source, rev)))
+    }
+}
+
 impl Store {
     /// Explicit history only. A match never changes authority or visibility.
     pub async fn trace_memory(
@@ -189,22 +239,20 @@ impl Store {
         query: Option<&str>,
         source_id: Option<&str>,
     ) -> Result<Value> {
-        if let Some(id) = project {
-            valid_id(id)?;
-        }
-        match (query, source_id) {
-            (Some(q), None)
-                if (3..=256).contains(&q.trim().len())
-                    && q.len() <= 256
-                    && !q.chars().any(char::is_control) => {}
-            (None, Some(id)) if project.is_some() => valid_id(id)?,
-            _ => {
-                return Err(LabError::Invalid(
-                    "Specify a topic of 3 to 256 bytes, or one project and source ID.",
-                )
-                .into());
-            }
-        }
+        self.trace_page(&TraceRequest {
+            project: project.map(str::to_owned),
+            query: query.map(str::to_owned),
+            source_id: source_id.map(str::to_owned),
+            ..TraceRequest::default()
+        })
+        .await
+    }
+
+    pub async fn trace_page(&self, request: &TraceRequest) -> Result<Value> {
+        let anchor = request.validate()?;
+        let project = request.project.as_deref();
+        let query = request.query.as_deref();
+        let source_id = request.source_id.as_deref();
         let mut db = self.client().await?;
         let tx = db
             .build_transaction()
@@ -215,11 +263,12 @@ impl Store {
         // Exact IDs never cross scopes. A revoked original can't be found
         // directly, through another version, or as an edge endpoint.
         let rows=tx.query(
-            "SELECT s.*,o.speaker,o.role,o.forgotten_at IS NOT NULL AS dormant,l.location
+            "WITH permitted AS NOT MATERIALIZED (
+             SELECT s.*,o.speaker,o.role,o.forgotten_at IS NOT NULL AS dormant,l.location
              FROM gm.sources s JOIN gm.origins o USING(project,source_id)
              JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
              WHERE o.revoked_at IS NULL AND ($1::text IS NULL OR s.project=$1)
-               AND s.state='ready' AND s.extractor_version=$4
+               AND s.state='ready' AND s.extractor_version=$4 AND ($5::integer IS NULL OR s.revision=$5)
                AND (s.claims='[]'::jsonb OR EXISTS
                     (SELECT FROM jsonb_array_elements(s.claims) c WHERE c->>'kind'<>'inference'))
                AND (s.source_id=$3 OR ($2::text IS NOT NULL AND
@@ -228,12 +277,30 @@ impl Store {
                     OR strpos(lower(l.location->>'project'),lower($2))>0
                     OR EXISTS (SELECT FROM jsonb_array_elements(s.claims) c
                        WHERE c->>'kind'<>'inference' AND lower(c->>'key')=lower($2)))))
-             ORDER BY s.learned_on DESC,s.revision DESC,s.project,s.source_id LIMIT 11",
-            &[&project,&query.map(str::trim),&source_id,&EXTRACTOR]).await?;
+             ), anchor AS (
+                SELECT learned_on,revision,project,source_id FROM permitted
+                 WHERE (project,source_id,revision)=($6::text,$7::text,$8::integer)
+             )
+             SELECT p.* FROM permitted p
+             WHERE $6 IS NULL OR EXISTS (
+                SELECT FROM anchor a WHERE p.learned_on < a.learned_on
+                   OR (p.learned_on = a.learned_on AND p.revision < a.revision)
+                   OR (p.learned_on = a.learned_on AND p.revision = a.revision
+                       AND (p.project,p.source_id)>(a.project,a.source_id)))
+             ORDER BY p.learned_on DESC,p.revision DESC,p.project,p.source_id LIMIT 11",
+            &[&project,&query.map(str::trim),&source_id,&EXTRACTOR,&request.revision,
+              &anchor.map(|a|a.0), &anchor.map(|a|a.1), &anchor.map(|a|a.2)]).await?;
+        if anchor.is_some() && rows.is_empty() {
+            return Err(LabError::Invalid(
+                "History changed or the cursor does not match. Restart the search.",
+            )
+            .into());
+        }
         let mut more = rows.len() > 10;
         let mut matches = Vec::new();
         let mut cache = BTreeMap::new();
         let mut used = 0;
+        let mut last = String::new();
         for row in rows.iter().take(10) {
             let message = read_source(row)?;
             let id = &message.project;
@@ -305,11 +372,21 @@ impl Store {
                 more = true;
                 break;
             }
+            last = format!(
+                "{}:{}:{}",
+                row.try_get::<_, &str>("project")?,
+                row.try_get::<_, &str>("source_id")?,
+                row.try_get::<_, i32>("revision")?
+            );
             matches.push(item);
             used += len;
         }
         tx.commit().await?;
-        Ok(json!({"matches":matches,"more":more,
-            "guidance":"History is context. Use current answers for decisions and recheck before acting. A dormant source stays dormant until explicitly restored."}))
+        let mut page = json!({"matches":matches,"more":more,
+            "guidance":"History is context. Use current answers for decisions and recheck before acting. A dormant source stays dormant until explicitly restored."});
+        if more {
+            page["next_cursor"] = json!(last);
+        }
+        Ok(page)
     }
 }

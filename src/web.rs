@@ -71,14 +71,6 @@ struct SourceCommand {
     project: String,
     source_id: String,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Trace {
-    project: Option<String>,
-    query: Option<String>,
-    source_id: Option<String>,
-}
-
 async fn projects(State(db): State<Store>) -> Reply {
     Ok(Json(json!({"projects":db.projects().await?})))
 }
@@ -101,16 +93,8 @@ async fn recall(State(db): State<Store>, input: Body<Read>) -> Reply {
             .await?,
     ))
 }
-async fn trace(State(db): State<Store>, input: Body<Trace>) -> Reply {
-    let Trace {
-        project,
-        query,
-        source_id,
-    } = input?.0;
-    Ok(Json(
-        db.trace_memory(project.as_deref(), query.as_deref(), source_id.as_deref())
-            .await?,
-    ))
+async fn trace(State(db): State<Store>, input: Body<crate::TraceRequest>) -> Reply {
+    Ok(Json(db.trace_page(&input?.0).await?))
 }
 async fn forget(State(db): State<Store>, input: Body<SourceCommand>) -> Reply {
     let SourceCommand { project, source_id } = input?.0;

@@ -111,6 +111,7 @@ h1 { font: 400 clamp(36px, 3.4vw, 46px)/1.2 var(--serif); letter-spacing: -.04em
 #trace { margin-top: 10px; overflow-wrap: anywhere; }
 #trace[open] { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 #trace-form { display: flex; gap: 8px; margin: 8px 0; max-width: 680px; }
+#trace-pages:not(:empty) { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 #trace-query { padding: 6px 10px; }
 #trace-status, #retention-status { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
 #trace-status:not(:empty), #retention-status:not(:empty) { margin: 12px 0; }

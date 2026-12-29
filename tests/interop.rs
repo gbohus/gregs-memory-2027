@@ -483,7 +483,57 @@ fn matching_an_old_source_preserves_the_latest_choice_and_rechecks_access() -> R
     assert!(historical["answers"].to_string().contains("SundialDB"));
     assert!(!historical.to_string().contains("CompassDB"));
 
+    // The original moves off page one, but a later decision must still be
+    // traceable through the parked revisions. These are edits of one account.
+    for revision in 2..=12 {
+        let mut writer = Gm::start(&["capture"])?;
+        writer.send(json!({
+            "request_id":format!("edit-{revision}"),"message":{
+                "project":project, "source_id":"L3", "revision":revision, "speaker":"Riley",
+                "role":"lead", "said_on":"2027-01-03", "learned_on":"2027-01-05",
+                "text":format!("We chose SundialDB{revision} as the database.")
+            }
+        }))?;
+        writer.close()?;
+    }
+    cli(&["worker", "--drain"])?;
+    cli(&["forget", "--project", project, "--source-id", "L3"])?;
+    let first = bound.read(20, "trace_memory", json!({"source_id":"L3"}))?;
+    let mut second = selector.clone();
+    second["cursor"] = first["next_cursor"].clone();
+    let rest = client.read(21, "trace_memory", second.clone())?;
+    let revisions: Vec<_> = [&first, &rest]
+        .into_iter()
+        .flat_map(|page| page["matches"].as_array().unwrap())
+        .map(|r| r["revision"].as_i64().unwrap())
+        .collect();
+    assert_eq!(revisions, (1..=12).rev().collect::<Vec<_>>());
+    let original = json!({"source_id":"L3","revision":1});
+    let exact = bound.read(22, "trace_memory", original.clone())?;
+    let earlier = &exact["matches"][0];
+    assert!(earlier["text"].as_str().unwrap().contains("SundialDB"));
+    assert_eq!(earlier["dormant"], true);
+    assert_eq!(earlier["current"][0]["value"], "CompassDB");
+    assert_eq!(earlier["superseded_by"][0]["to"]["revision"], 2);
+    assert!(
+        client.recall(23, query.clone())?["projects"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
     cli(&["revoke", "--project", project, "--source-id", "L3"])?;
+    let stale = client.request(
+        24,
+        "tools/call",
+        json!({"name":"trace_memory","arguments":second}),
+    )?;
+    assert_eq!(stale["result"]["isError"], true);
+    assert!(!stale.to_string().contains("SundialDB"));
+    assert_eq!(
+        bound.read(25, "trace_memory", original)?["matches"],
+        json!([])
+    );
     assert_eq!(client.recall(10, query)?["projects"], json!([]));
     let absent = bound.recall(4, json!({"source_id":"absent"}))?;
     assert_eq!(absent["evidence"], json!([]));

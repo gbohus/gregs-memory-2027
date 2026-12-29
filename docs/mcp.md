@@ -35,7 +35,7 @@ A new lab starts empty. To add a fictional project, run `./scripts/lab gm demo t
 
 ### When an old topic returns
 
-Start with current evidence. Use a targeted trace when a question revisits an earlier topic or when the original is missing. Trace accepts a literal of 3 to 256 UTF-8 bytes or a project-scoped source ID. It searches across dates. Inspect dates and the revision before citing a result. It returns at most ten whole matches per response. If `more` is set, narrow the term or project. The source may still exist even if the result is incomplete.
+Start with current evidence. Use a targeted trace when a question revisits an earlier topic or when the original is missing. Trace accepts a literal of 3 to 256 UTF-8 bytes or a project-scoped source ID. It searches across dates. Inspect dates and the revision before citing a result. Read up to ten complete matches per page. When `more` is true, copy `next_cursor` into `cursor` with the original filters. To follow a specific link immediately, send `project`, `source_id` and the positive `revision` from the link. Omit `cursor` and `query` for that direct lookup. Each page rechecks access. If the results change and the cursor stops working, restart the same search.
 
 A dormant source is historical context. An ordinary lookup omits it. Only an explicit local restore makes it eligible again. If `superseded_keys` lists a topic, the earlier decision has ended and there is no visible replacement. A quote cannot fill that gap. Removing read access hides the source even from trace and both ends of a link. Neither operation deletes saved history.
 

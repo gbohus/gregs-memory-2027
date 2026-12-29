@@ -111,6 +111,12 @@ enum Command {
         query: Option<String>,
         #[arg(long, requires = "project")]
         source_id: Option<String>,
+        /// Follow a specific revision even if it falls outside the first page.
+        #[arg(long, requires = "source_id", conflicts_with = "cursor")]
+        revision: Option<i32>,
+        /// Continue a trace using next_cursor and the same filters.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Find unfinished tasks and recheck their dependencies without writing.
     ReviewWork {
@@ -266,9 +272,17 @@ async fn main() -> Result<()> {
             project,
             query,
             source_id,
+            revision,
+            cursor,
         } => {
-            db.trace_memory(project.as_deref(), query.as_deref(), source_id.as_deref())
-                .await?
+            db.trace_page(&greg_memory::TraceRequest {
+                project,
+                query,
+                source_id,
+                revision,
+                cursor,
+            })
+            .await?
         }
         Command::Plan {
             project,

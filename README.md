@@ -50,6 +50,8 @@ The next step is `prepare`. Repeating `complete` for `inventory` returns `record
 ./scripts/lab gm resume --project "$project" --task T17
 ```
 
+Search history returns whole messages in pages. To continue, repeat the same `trace` command with `--cursor` and its `next_cursor` value. To inspect a specific version directly, use `./scripts/lab gm trace --project "$project" --source-id msg_u02 --revision 1`.
+
 The first resume should report `paused_for_review`. The trace retrieves the original without restoring it. The final resume can offer `prepare` again if the same decision still governs. A new decision can supersede the restored one. History links run from the earlier claim to the replacement, with the topic, reason, effective date and both source revisions. A clear correction repairs a mistaken account. A change applies from its effective date. Neither permits a new step merely because somebody read the history.
 
 If the replacement itself is forgotten, the earlier choice stays superseded. A fresh independent choice can settle the topic. PostgreSQL retains source revisions, extracted claim versions, retired links and visibility events. The service rejects deletion and truncation on saved memory tables. A database administrator can still change the schema. Backups contain retained records, including dormant and restricted material. Keep them private. A restore from an old copy cannot know about later access changes.

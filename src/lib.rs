@@ -2,6 +2,7 @@ pub mod codex_sample;
 pub mod demo;
 pub mod extract;
 mod graph;
+pub use graph::TraceRequest;
 pub mod handoff;
 pub mod intake;
 pub mod mcp;

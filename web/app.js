@@ -9,6 +9,7 @@ const trace = byId("trace");
 const traceQuery = byId("trace-query");
 const traceStatus = byId("trace-status");
 const traceResults = byId("trace-results");
+const tracePages = byId("trace-pages");
 const retentionStatus = byId("retention-status");
 const allWork = "All work";
 const dateFormat = new Intl.DateTimeFormat("en-US", {
@@ -152,14 +153,20 @@ function historyButton(label, item, handler) {
 function clearTrace() {
   traceGeneration++;
   traceResults.replaceChildren();
+  tracePages.replaceChildren();
   traceStatus.textContent = "";
 }
 
 function traceSource(scope, source) {
-  return searchHistory({ project: scope, source_id: source.source_id }, source);
+  if (!Number.isSafeInteger(source.revision) || source.revision < 1) {
+    clearTrace();
+    traceStatus.textContent = "The linked source has no valid revision.";
+    return;
+  }
+  return searchHistory({ project: scope, source_id: source.source_id, revision: source.revision });
 }
 
-function traceRow(item) {
+function traceRow(item, offerRevisions) {
   const row = element("li", "trace-match");
   const heading = element("div", "meta");
   heading.append(element("strong", "", item.project), reference(item),
@@ -184,53 +191,73 @@ function traceRow(item) {
     row.append(element("p", "current-answer", "Current answer · " + title(answer.key) + " · " + title(answer.status) +
       (answer.value ? " · " + answer.value : "")));
   }
+  const controls = element("div", "history-actions");
+  if (offerRevisions) {
+    controls.append(historyButton("All revisions", item, () =>
+      searchHistory({ project: item.project, source_id: item.source_id })));
+  }
   if (!project.value) {
-    row.append(historyButton(item.dormant ? "Inspect to restore" : "Inspect project", item, async () => {
+    controls.append(historyButton(item.dormant ? "Inspect to restore" : "Inspect project", item, async () => {
       await inspect(item.project);
       if (snapshot?.project === item.project) await traceSource(item.project, item);
     }));
   } else if (item.dormant) {
-    const controls = element("div", "history-actions");
     controls.append(historyButton("Restore", item, () => setDormant(item, false)),
       element("span", "meta", (item.project.startsWith("sim-") ? "Restore both sides of this turn." : "Restore this source.") +
         " Later decisions still apply."));
-    row.append(controls);
   }
+  if (controls.childElementCount) row.append(controls);
   return row;
 }
 
-// History is an explicit lookup, independent of ordinary recall and its dates.
-async function searchHistory(request, target) {
+// Store only cursors. Going back must recheck access, even on a previously viewed page.
+async function searchHistory(request, cursors = []) {
   if (writing || project.disabled || (project.value && project.value !== request.project)) return;
   clearTrace();
   trace.open = true;
   const current = traceGeneration;
+  const cursor = cursors.at(-1);
+  function pageButton(label, trail) {
+    const button = element("button", "outline", label);
+    button.type = "button";
+    button.setAttribute("aria-controls", "trace-results");
+    button.addEventListener("click", () => {
+      if (current === traceGeneration) return searchHistory(request, trail);
+    });
+    tracePages.append(button);
+  }
   traceStatus.textContent = "Searching history…";
-  if (target) traceStatus.focus();
+  traceStatus.focus();
   try {
-    const result = await api("trace", request);
-    if (current !== traceGeneration) return;
+    const result = await api("trace", cursor ? { ...request, cursor } : request);
+    if (current !== traceGeneration || !trace.open) return;
     if (result.matches.some(item => (request.project && item.project !== request.project) ||
-      (request.source_id && item.source_id !== request.source_id))) {
+      (request.source_id && item.source_id !== request.source_id) ||
+      (request.revision && item.revision !== request.revision))) {
       throw new Error("The source changed. Search again.");
     }
-    const rows = result.matches.map(traceRow);
+    const offerRevisions = !request.source_id || Boolean(request.revision);
+    const rows = result.matches.map(item => traceRow(item, offerRevisions));
     const count = rows.length;
-    traceStatus.textContent = (count ? count + (count === 1 ? " result" : " results") : "No visible matches") +
+    const next = result.next_cursor;
+    const canAdvance = result.more && typeof next === "string" && next && !cursors.includes(next);
+    const description = count ? count + (count === 1 ? " result" : " results") +
       " in " + (request.project || allWork) + (request.source_id ? " · " + request.source_id : "") +
-      (result.more ? ". Partial results. Narrow your search." : "");
+      (request.revision ? " · v" + request.revision : "") : "No visible matches";
+    traceStatus.textContent = description +
+      (cursor || canAdvance ? " · Page " + (cursors.length + 1) : "") +
+      (result.more && !canAdvance ? ". Partial results. Narrow your search." : "");
     traceResults.append(...rows);
-    if (target) {
-      const row = rows[result.matches.findIndex(item => item.revision === target.revision)];
-      if (row) {
-        row.tabIndex = -1;
-        row.focus();
-      } else {
-        traceStatus.textContent += ". The linked revision is unavailable in these results.";
-      }
+    if (cursor) pageButton("Previous page", cursors.slice(0, -1));
+    if (canAdvance) pageButton("Next page", [...cursors, next]);
+    if (request.revision && count) {
+      rows[0].tabIndex = -1;
+      rows[0].focus();
     }
   } catch (error) {
-    if (current === traceGeneration) traceStatus.textContent = error.message;
+    if (current !== traceGeneration) return;
+    traceStatus.textContent = error.message;
+    if (cursor) pageButton("Restart search", []);
   }
 }
 
@@ -676,6 +703,8 @@ function onSubmit(id, operation) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (writing) return;
+    clearTrace();
+    retentionStatus.textContent = "";
     clearTimeout(poll);
     generation++;
     writing = true;
