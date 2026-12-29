@@ -9,7 +9,7 @@ Start with the behavior at stake. Show what Greg should see in a fresh session a
 
 ## What is settled
 
-Greg chose Rust and PostgreSQL on December 29, 2026. Build locally first. Host later so the service works while the original computer is offline. He wants automatic capture across conversations, traceable back to the original app, workspace, project if one exists, conversation, speaker and source revision. Check for newer decisions. The engine, model, hosting provider, live access and retention policy remain open.
+Greg chose Rust and PostgreSQL on December 29, 2026. Build for local Codex on Greg’s Mac. On that date Greg deferred Claude and Gemini integration, cloud hosting and cross-device access. Leave each deferred until Greg explicitly reopens it. He wants automatic capture across conversations, traceable back to the original app, workspace, project if one exists, conversation, speaker and source revision. Check for newer decisions. The engine, model, live access and retention policy remain open.
 
 A clear decision establishes its own authority within scope without a second confirmation. Keep memory in the background. Mention inferred preferences only during a related choice. Repetition alone never establishes a standing instruction. Test corrections against original words, including the case where a summary gets the intent wrong.
 
@@ -20,6 +20,6 @@ A clear decision establishes its own authority within scope without a second con
 - **Recheck affected work.** A plan can rely on a search that found no blockers. Retain the scope and time of that check. A new blocker should flag that plan for review. An inaccessible register leaves the answer uncertain.
 - **Protect access at use time.** Check who can see the evidence now, including through derived summaries and historical answers. Keep a project decision within its own project. Capture permission and permission to act are separate.
 - **Keep conversation responsive.** Let Greg continue chatting during processing. Explain what a reader sees while a revision is pending and how duplicate, concurrent or late writes affect the answer.
-- **Keep knowledge useful across agents.** A promise to migrate by Friday supports questions about owner, deadline and reason. It cannot prove completion. Preserve enough evidence for new questions without requiring every business category in advance. Show how a second client can resume without access to the first computer.
+- **Keep knowledge useful across agents.** A promise to migrate by Friday supports questions about owner, deadline and reason. It cannot prove completion. Preserve enough evidence for new questions without requiring every business category in advance. Show how a fresh Codex session can resume on the same Mac after an interruption.
 
 For a proposed mechanism, walk one example through capture, change and recall. Include cases the proposal leaves unresolved. Treat a new principle as a suggestion with a scope, supporting evidence and a counterexample to check. A design review alone authorizes no implementation or policy change.

@@ -7,7 +7,7 @@ description: "Use for Greg’s Memory 2027 when setting priorities, choosing the
 
 Translate a request into an outcome Greg can observe. State who is doing what, under which conditions, and what would count as failure. For planning, recommend the smallest milestone that resolves a consequential uncertainty. Explain what it enables and which choices can wait.
 
-The overall goal is to continue work across agents without repeating history, with evidence for what changed and why. Greg chose Rust and PostgreSQL, local first and hosted later. The first milestone is a handoff using fictional dialogue. A fresh agent should recognize an actual decision, leave a separate option open and show the source without a reminder. Score assisted lookups separately from unprompted discovery. A successful local receipt cannot establish that an external action ran or that a second client found memory automatically.
+The overall goal is to continue work across agents without repeating history, with evidence for what changed and why. Greg chose Rust and PostgreSQL for local Codex on his Mac. On December 29, 2026, Greg deferred Claude and Gemini integration, cloud hosting and cross-device access until he explicitly reopens each item. Keep them out of active goals and tests. The first milestone is a handoff using fictional dialogue. A fresh agent should recognize an actual decision, leave a separate option open and show the source without a reminder. Score assisted lookups separately from unprompted discovery. A successful local receipt cannot establish that an external action ran or that an ordinary Codex session found memory automatically.
 
 ## Pick measures that distinguish failures
 
@@ -18,7 +18,7 @@ Select only the measures that answer the request. Define the unit, denominator, 
 | Agents know when to recall | Among fresh requests that need history, count unprompted lookups before the first answer. Check the interaction record. Score unnecessary lookups on unrelated prompts separately. |
 | Answers reflect authority | Count suggestions reported as approvals, explicit decisions missed and answers supported by the right speaker and revision. Include the eligible case count for each. |
 | Corrections take effect | Measure time from accepting an edit until recall returns the revised answer. Record stale assertions during that interval separately from an honest pending status. |
-| Handoffs work | Score recovery of the right evidence separately from completing the next step once, without repeating work or disclosing revoked information. Repeat with the original computer offline. |
+| Handoffs work | Score recovery of the right evidence separately from completing the next step once, without repeating work or disclosing revoked information. Repeat after an interruption in a fresh local Codex session. |
 | The change is worth operating | Compare response time, cost per answered question and ongoing maintenance on the same workload. Measure delay to continue chatting separately from background completion. |
 
 ## Make the outcome checkable

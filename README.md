@@ -2,6 +2,8 @@
 
 This local Rust and PostgreSQL lab tests whether a new agent can tell what someone decided, cite the original conversation, and pick up unfinished work after the evidence changes.
 
+The [December 29 build map](docs/gregs-memory-2027-build-map-2026-12-29.png) shows the working prototype in solid teal and remaining local work in dashed orange. The active scope is Codex on one Mac. Claude and Gemini integration, cloud hosting and cross-device access are deferred until Greg reopens them.
+
 **Use fictional examples only.** The operator supplies the speaker and role. The lab has no account authentication, secret filtering, live conversation hook or remote service. It runs a small set of English extraction rules. A successful example says nothing about arbitrary dialogue. The [project Pages](https://chatgpt.com/space/page_6b33fd8dae3c8191af96af51c880dac4) hold design decisions and [experiment results](https://chatgpt.com/space/page_a8db14a8e3fc8191abc166b63c8bbef2).
 
 ## Run a handoff from a terminal

@@ -1,0 +1,42 @@
+Use case: infographic-diagram
+Asset type: a polished portrait technical infographic for Greg's private project space. One self-contained, high-resolution, near 4:5 portrait graphic readable on a phone, full bleed white or soft ivory background, generous even margins.
+
+Create a beautiful editorial build map, taking inspiration from a precise railway route map in a Swiss design annual. The important visual distinction is a CONTINUOUS SOLID deep teal line for working components versus a conspicuously DASHED burnt orange line for work remaining. The work on hold sits entirely apart from these routes. Elegant, crisp, flat vector-like shapes. Large dark ink sans-serif typography, strong hierarchy, no tiny text. No panels or repeated cards. Use two equal parallel vertical routes. Each labeled stop has a clear node on its line and plenty of whitespace to the right. A subtle, small custom technical illustration in the upper right shows two speech bubbles becoming stacked database disks, drawn in restrained teal line art. It should never overlap text. No logos, no random decorative connectors, no photographs, no gradients, no drop shadows.
+
+Header, left aligned, exact text:
+"Greg’s Memory 2027"
+"Local Codex prototype   /   December 29, 2026"
+"50 tests passed on fictional data. Live capture is off."
+
+Left column header in teal "Built" with a short solid teal line as a key. Below it one thick, unbroken, SOLID teal vertical rail with SIX filled teal circular station dots. At each dot set a semibold heading and, below it, its lighter smaller line. Each phrase is verbatim. Order top to bottom:
+"Test conversations"
+"Fictional dialogue and revisions"
+"Rust + PostgreSQL"
+"Background processing"
+"Three memory layers"
+"Originals, summaries, claims"
+"Source tracing"
+"Speaker, project, message"
+"Decisions and history"
+"Corrections and trust rules"
+"Codex handoffs"
+"Read-only recall and task status"
+
+Right column header in burnt orange "Still to build" with a short DASHED orange line as a key. Below it one thick orange vertical rail made strictly of separated rectangular DASHES with ample white gaps, never solid, connecting SIX hollow orange circular stops, aligned with those on the left. Verbatim paired heading and subheading at each stop:
+"Privacy controls"
+"Filtering, retention, deletion"
+"Live Codex capture"
+"Save conversations quietly"
+"Recovery after gaps"
+"Catch missed or repeated turns"
+"AI extraction"
+"Understand varied wording"
+"Semantic search"
+"Find memories by meaning"
+"Everyday Codex use"
+"Recall in regular desktop chats"
+
+Footer across the bottom is a pale neutral grey band detached from both routes. A small pause icon and dark charcoal title "Deferred" with one well-spaced line or two balanced lines beneath listing the paused work exactly:
+"Claude and Gemini integration   •   Cloud hosting   •   Cross-device access"
+
+Keep all text perfectly spelled, no quotes around the rendered labels. No other words, numbers, extra nodes or lines. All six stops on each side must fit. Each column is a status list, not a sequence of arrows between columns. The dashed rail and solid rail must be clearly distinguishable even in grayscale.
