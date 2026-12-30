@@ -106,6 +106,10 @@ We would keep the change only if it recovered the unavailable decision at 6,000 
 
 At 6,000 groups, a missing name and the first page of the directory also returned unavailable on the older reader. Those calls took about five seconds, consistent with the existing tool deadline. The batched reader returned an empty answer and the first 1,024 IDs in order with a continuation. Both readers could reach the target directly with its group ID. These controls had one observation each. In a separate comparison of mixed histories, both versions returned identical results for 8 CLI and 18 MCP reads, including access, date filters, repeated IDs, Unicode, pending updates and a directory spanning multiple batches.
 
+### Repeat with the freshness check
+
+The [updated reader](https://github.com/gbohus/gregs-memory-2027/commit/793c2bc42a5fab38a8adab5919f441a904fbf296) adds a metadata check on watched conversations. This workload has no watched files. We [repeated the comparison](groups-watched.json) to check the new schema and ordinary database reads. Across 6,000 groups, all three queries on the earlier baseline again timed out. The updated reader returned the correct answer three times with a 223 ms median. A separate [20-conversation trial](../follow/README.md) exercised the watcher.
+
 ### Reproduce the comparison
 
 Build the earlier and updated debug binaries in separate checkouts with the locked dependencies. Keep the earlier executable available at a separate path. With the current lab running, invoke the [comparison](groups.py) from the updated checkout.
@@ -114,6 +118,6 @@ Build the earlier and updated debug binaries in separate checkouts with the lock
 python3 -B benchmarks/personal-scale/groups.py /path/to/earlier/gm target/debug/gm
 ```
 
-The harness copies both executables privately and alternates their order on the same disposable database for each size. The first and last decisions are captured and processed by the earlier build. SQL copies the template for intermediate groups with distinct group IDs, matching source locations and consistent body and claim values. All groups reuse message ID L3. The target is in the last group. We check the complete answer against the scoped original. The generated groups have no branches, withdrawn messages or long transcripts.
+The harness copies both executables privately and alternates their order on the same disposable database for each size. The first and last decisions are captured and processed by the earlier build. Before timing, the candidate initializes any new columns. Use compatible extractors and schemas. The [recorded comparison](https://github.com/gbohus/gregs-memory-2027/commit/2ff10a0754effbcf5ff0968524e8ef66c7dbe44b) predates that extra initialization step. SQL copies the template for intermediate groups with distinct group IDs, matching source locations and consistent body and claim values. All groups reuse message ID L3. The target is in the last group. We check the complete answer against the scoped original. The generated groups have no branches, withdrawn messages or long transcripts.
 
 This measures a local read on PostgreSQL 18.7 with shared caches. No model is involved. Batches aim for at most 128 visible sources, counting an empty group as one. A larger project stays together so the reader can still apply every relevant correction. The reader still considers all permitted groups and holds decoded results in memory. Many long conversations, frequent changes and groups with hidden evidence can cost more. Neither the response limit nor the batch target caps total memory.

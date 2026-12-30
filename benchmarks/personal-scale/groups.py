@@ -1,6 +1,6 @@
 """Compare two prebuilt local readers on the same disposable PostgreSQL groups.
 Run python3 -B benchmarks/personal-scale/groups.py BASELINE CANDIDATE > report.json.
-Only the baseline seeds each size. Both must support the same schema and extractor.
+Only the baseline seeds each size. Both must support the resulting schema and extractor.
 Every sample launches a new MCP process. PostgreSQL and filesystem caches stay warm.
 """
 import argparse
@@ -152,6 +152,9 @@ def trial(binaries, count, start):
     with LAB["scratch_database"]() as db:
         env = LAB["environment"](db)
         term, oracle = seed(binaries["baseline"], db, env, count)
+        # Apply any additive schema updates to the same scratch data before timing.
+        subprocess.run([binaries["candidate"], "init"], check=True, env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=20)
         runs = [("hit", {"query": term})] * 3
         if count == 6000:
             runs += [("miss", {"query": "AbsentRiverDB"}),

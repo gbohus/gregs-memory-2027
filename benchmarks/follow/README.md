@@ -17,6 +17,17 @@ Keep the signal limited to metadata and let readers indicate when a transcript i
 
 The run used one Apple silicon Mac with PostgreSQL 18.7 and Python 3.14.3. The Rust debug binary SHA-256 was `11f181b7a8270c88ed98ba43a3ef21203dc2c3e1a42abbef2d1d8224e4b6a8c1`.
 
+## Repeat with the freshness check
+
+On December 29 we repeated the same exercise after [checking for changes before the next scan](https://github.com/gbohus/gregs-memory-2027/commit/793c2bc42a5fab38a8adab5919f441a904fbf296). All 100 readers found the correct choice and source. Of these, 42 succeeded on the first read, 51 on the second and seven on the third. Each round checked all 12 tables before delivery. The [observations](watched-results.json) include every interval.
+
+| Interval in milliseconds | Conversations | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Signal invocation to receipt | 100 | 175.130 | 398.954 | 516.412 |
+| File close to first correct read | 100 | 352.516 | 665.352 | 806.329 |
+
+The repeat used the same Mac and PostgreSQL version with Rust debug binary SHA-256 `f005cf1106359ace6001e2f7e1e457d9a69e202450028c4c6b3580609e148cde`. Other code and machine load differed between runs. The lower median and higher p95 do not establish a speed change. This measures reader availability, with no model generation or typing in the interval.
+
 ## Reproduce
 
 From the repository root, with the lab running, build the current binary and run the benchmark.
