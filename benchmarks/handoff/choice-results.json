@@ -1,0 +1,152 @@
+{
+  "date_local": "2026-12-29",
+  "initial_sources": "L1, L2 and L3 from the fictional Project Lantern exercise",
+  "follow_up": "One January 4 message, L4, in a separate project copy for each case",
+  "baseline_sha256": "f2e2855a7f47e104c6cc1ff92262ba14e40995cb634edb7f2741af1dc1948b52",
+  "upgraded_sha256": "617501dac1599d170ba037df4325c9a59234f49fa734701e06d6f8f26d786eac",
+  "unchanged": "Keep the PostgreSQL decision from L3 and allow preparation. No replacement link.",
+  "unresolved": "Withhold a confirmed choice and preparation. No replacement link.",
+  "named_choice": "Confirm the database from L4, link L3 to L4 and hold preparation for review.",
+  "cases": [
+    {
+      "role": "lead",
+      "message": "Actually, use MySQL instead.",
+      "expected": "MySQL",
+      "earlier_pass": false,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Use SQLite instead.",
+      "expected": "SQLite",
+      "earlier_pass": false,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "We're switching from PostgreSQL to MySQL.",
+      "expected": "MySQL",
+      "earlier_pass": false,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "We switched from Postgres to MySQL.",
+      "expected": "MySQL",
+      "earlier_pass": false,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Actually, we are moving to MySQL.",
+      "expected": "MySQL",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "agent",
+      "message": "Actually, use MySQL instead.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "participant",
+      "message": "Use SQLite instead.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Should we use MySQL instead?",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Actually, use MySQL instead for Project Maple.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Actually, use MySQL instead. For staging only.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Actually, use MySQL instead if the pilot succeeds.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "We switched from Rust to MySQL.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Here is my suggestion. Actually, use MySQL instead.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Here is my suggestion. We are moving to MySQL.",
+      "expected": "unchanged",
+      "earlier_pass": false,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "We switched from SQLite to MySQL.",
+      "expected": "unresolved",
+      "earlier_pass": false,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "We switched from MySQL to SQLite. Only for staging.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "The documentation reads “Actually, use MySQL instead.”",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Actually, use MySQL instead. Just kidding.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Actually, use MySQL instead of the example in the tutorial.",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    },
+    {
+      "role": "lead",
+      "message": "Actually, use MySQL instead?",
+      "expected": "unchanged",
+      "earlier_pass": true,
+      "after_upgrade_pass": true
+    }
+  ]
+}

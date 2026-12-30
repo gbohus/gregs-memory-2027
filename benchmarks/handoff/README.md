@@ -33,7 +33,7 @@ Each CLI process ran in a new empty directory with temporary read-only MCP acces
 
 ## A later decision in ordinary wording
 
-A separate exercise used a fresh MCP process for each of 20 variations on the [fictional Lantern dialogue](../../.agents/skills/empirical-research/references/lantern-inputs.md). Each project had the January 3 PostgreSQL decision, inventory complete and schema preparation due. Only the next message or its speaker changed. The reader had to get the current answer, original source, direct replacement link and next step right while preserving the January 3 history. No model was involved in this comparison.
+A separate exercise used a fresh MCP process for each of 20 variations on the [fictional Lantern dialogue](../../.agents/skills/empirical-research/references/lantern-inputs.md). Each project had the January 3 PostgreSQL decision, inventory complete and schema preparation due. Each January 4 message came from Riley as lead, Maya as participant or the assistant. The [case results](choice-results.json) give the exact fictional wording, expected decision and earlier and revised outcomes. Each group used a distinct internal ID, with the same project name in the dialogue. The reader had to get the current answer, original source, direct replacement link and next step right while preserving the January 3 history. No model was involved in this comparison.
 
 | January 4 message | Earlier reader | Revised reader |
 | --- | ---: | ---: |
