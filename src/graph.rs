@@ -296,8 +296,7 @@ pub(crate) async fn endings(
 ) -> Result<Endings> {
     let rows = db.query(
         "WITH hidden AS MATERIALIZED (
-           SELECT DISTINCT ON (o.source_id) o.source_id,o.speaker,o.role,s.revision,s.said_on,
-                  s.extractor_version
+           SELECT DISTINCT ON (o.source_id) o.source_id,o.speaker,o.role,s.revision,s.said_on
            FROM gm.origins o JOIN gm.sources s USING(project,source_id)
            WHERE o.project=$1 AND (o.revoked_at IS NOT NULL OR o.forgotten_at IS NOT NULL)
              AND ($2::date IS NULL OR s.learned_on <= $2)
@@ -309,8 +308,15 @@ pub(crate) async fn endings(
               CASE WHEN COALESCE((e->>'effective_on')::date, h.said_on)=h.said_on
                    THEN loc.location ELSE loc.location - 'sent_at' END AS location,
               slot.identity_known_on,slot.time_known_on,slot.native_position
-           FROM hidden h JOIN gm.claim_history c ON c.project=$1 AND
-            (c.source_id,c.revision,c.extractor_version)=(h.source_id,h.revision,h.extractor_version)
+           FROM hidden h
+           -- Rebuilding clears the working version. If access ends before
+           -- the worker runs, retain the last completed negative constraints
+           -- for this exact revision without reading its text or claims.
+           CROSS JOIN LATERAL (
+              SELECT ch.endings FROM gm.claim_history ch
+              WHERE (ch.project,ch.source_id,ch.revision)=($1,h.source_id,h.revision)
+              ORDER BY ch.extractor_version DESC LIMIT 1
+           ) c
            LEFT JOIN gm.locations loc ON loc.project=$1 AND loc.source_id=h.source_id AND loc.revision IS NULL
            LEFT JOIN (gm.intake_slots slot JOIN gm.intake_sessions i USING(session_id))
               ON i.project=$1 AND slot.source_id=h.source_id

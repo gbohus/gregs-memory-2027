@@ -30,6 +30,18 @@ The writer is idle when the harness saves each expected state in memory outside 
 
 [One measured run](result.json) used a 33,002,181-byte base and three 1 MiB log segments, including overlap with the base. Copying the last restore, starting it, comparing rows and checking the reader took 2.223 seconds. This tiny, local trial gives no estimate of downtime or ongoing storage at personal scale. It uses [PostgreSQL point-in-time recovery](https://www.postgresql.org/docs/18/continuous-archiving.html) with a [named target](https://www.postgresql.org/docs/18/runtime-config-wal.html) created by a [restore-point function](https://www.postgresql.org/docs/18/functions-admin.html).
 
+## A withdrawal during an upgrade
+
+A different problem arose when changing how messages are interpreted. An upgrade queued the originals for reprocessing. If the operator withdrew the new decision before the worker ran, it skipped the restricted message. An earlier reader then confirmed the superseded choice and allowed schema preparation. The withdrawal had hidden all text correctly, yet the old decision regained authority.
+
+Readers now check the most recent completed record of which decisions ended for the exact source revision. This preserves a restriction without reading the withdrawn text. In the corrected trial a fresh MCP reader withheld the obsolete choice whether withdrawal happened before initialization, during reprocessing or after the worker finished. Earlier history still showed the January 3 decision. The task kept its completed inventory and offered no next step.
+
+With the regular lab running, give the [upgrade exercise](withdraw_upgrade.py) two compatible executables whose extractor versions differ. Each trial creates and releases a disposable database. The middle case requires that both originals are waiting for the new extractor.
+
+```sh
+python3 -B benchmarks/recovery/withdraw_upgrade.py /path/to/earlier/gm target/debug/gm
+```
+
 ## What this means for real use
 
 Keep a restored service isolated until a trusted record from outside that copy establishes the right source and the latest required changes. Reconcile later access restrictions and completed work before opening any reader. A missing record, missing log segment or unexplained difference is a reason to keep the copy closed. A chat transcript cannot reconstruct an independent withdrawal or a completion receipt.
