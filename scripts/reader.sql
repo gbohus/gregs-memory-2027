@@ -23,8 +23,6 @@ CREATE VIEW browse.completed_steps AS SELECT project,task_id,step,completed_at F
 
 CREATE VIEW browse.schema_version AS SELECT version FROM gm.schema_version;
 
-CREATE VIEW browse.intake_sessions AS SELECT session_id,project,projectless,paused,cursor_bytes,partial,partial_since,resume_after FROM gm.intake_sessions;
-
 GRANT USAGE ON SCHEMA browse TO gm_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA browse TO gm_reader;
 COMMIT;

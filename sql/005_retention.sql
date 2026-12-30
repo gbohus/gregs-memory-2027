@@ -110,9 +110,21 @@ BEGIN
           FROM gm.requests r JOIN gm.origins o USING(project,source_id)
          WHERE o.revoked_at IS NULL AND o.forgotten_at IS NULL;
 
+    -- A session can be waiting for its first message. Once it has admitted
+    -- any, hide its cursor and even text-free slots until one is visible.
+    CREATE OR REPLACE VIEW browse.intake_sessions WITH (security_barrier=true) AS
+        SELECT i.session_id,i.project,i.projectless,i.paused,i.cursor_bytes,
+               i.partial,i.partial_since,i.resume_after
+          FROM gm.intake_sessions i
+         WHERE NOT EXISTS (SELECT FROM gm.intake_slots k
+                           WHERE k.session_id=i.session_id AND k.source_id IS NOT NULL)
+            OR EXISTS (SELECT FROM gm.intake_slots k JOIN browse.origins o
+                       ON o.project=i.project AND o.source_id=k.source_id
+                       WHERE k.session_id=i.session_id AND k.state='stored');
+
     CREATE OR REPLACE VIEW browse.intake_slots WITH (security_barrier=true) AS
         SELECT i.project,k.session_id,k.turn_id,k.part,k.state,k.source_id,k.observed_at,k.conflict_since
-          FROM gm.intake_slots k JOIN gm.intake_sessions i USING(session_id)
+          FROM gm.intake_slots k JOIN browse.intake_sessions i USING(session_id)
           LEFT JOIN gm.origins o ON o.project=i.project AND o.source_id=k.source_id
          WHERE k.state <> 'forgotten' AND (k.source_id IS NULL OR
                (k.state='stored' AND o.source_id IS NOT NULL
