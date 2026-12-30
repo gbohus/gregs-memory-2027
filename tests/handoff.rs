@@ -258,6 +258,43 @@ async fn absence_is_a_scoped_observation_that_can_become_uncertain() -> Result<(
         db.resume(p, "release").await?.review["blocker"],
         Review::Unchanged
     );
+    // A recognized choice in one sentence cannot clear an unparsed hold in another.
+    db.plan(p, "storage", &["database".into()], &steps())
+        .await?;
+    db.capture(say(
+        p,
+        "update",
+        4,
+        "We chose Rust. Deployment is blocked pending approval.",
+    ))
+    .await?;
+    db.drain().await?;
+    let uncertain = db.resume(p, "release").await?;
+    assert_eq!(uncertain.review["blocker"], Review::Incomplete);
+    assert!(uncertain.next_step.is_none());
+    assert!(db.complete(p, "release", "inventory").await.is_err());
+    assert!(
+        db.plan(p, "retry", &["blocker".into()], &steps())
+            .await
+            .is_err()
+    );
+    assert!(db.complete(p, "storage", "inventory").await?);
+
+    // A fully understood multi-sentence revision restores coverage.
+    let mut edit = say(
+        p,
+        "update",
+        4,
+        "We chose Rust. I suggest Net 30 payment terms.",
+    );
+    edit.message.revision = 2;
+    edit.request_id = "clarified".into();
+    db.capture(edit).await?;
+    db.drain().await?;
+    assert_eq!(
+        db.resume(p, "release").await?.review["blocker"],
+        Review::Unchanged
+    );
     db.capture(say(p, "D", 5, "Blocker: Missing approval."))
         .await?;
     db.drain().await?;

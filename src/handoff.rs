@@ -1,7 +1,7 @@
 //! Re-evaluate a fictional task against today's permitted evidence. A step
 //! receipt records a fact inside the lab, never permission for an external action.
 use crate::{
-    extract::extract,
+    extract::{covers_blocker_check, extract},
     model::{Answer, Evidence, Kind, Lens, Message, Role, Snapshot, SourceRef, Status},
     resolve::resolve_visible,
     store::{LabError, Store, snapshot, valid_id},
@@ -117,12 +117,15 @@ fn coverage(s: &Snapshot) -> BTreeSet<SourceRef> {
 
 // A restricted project cannot prove a negative. Never return details about
 // a hidden row, even when the restriction came after the original check.
-async fn full_coverage(tx: &Transaction<'_>, project: &str) -> Result<bool> {
+async fn full_coverage(tx: &Transaction<'_>, s: &Snapshot) -> Result<bool> {
+    if s.excluded || !s.evidence.iter().all(covers_blocker_check) {
+        return Ok(false);
+    }
     Ok(tx
         .query_one(
             "SELECT NOT EXISTS (SELECT FROM gm.origins WHERE project=$1
              AND (revoked_at IS NOT NULL OR forgotten_at IS NOT NULL))",
-            &[&project],
+            &[&s.project],
         )
         .await?
         .try_get(0)?)
@@ -336,10 +339,7 @@ fn check(answer: Option<&Answer>, basis: &Basis, s: &Snapshot, full: bool) -> Re
         Basis::NoRecordedBlocker(before) => {
             if answer.is_some() {
                 Review::Blocked
-            } else if !full
-                || !before.is_subset(&coverage(s))
-                || s.evidence.iter().any(|e| e.claims.is_empty())
-            {
+            } else if !full || !before.is_subset(&coverage(s)) {
                 Review::Incomplete
             } else {
                 Review::Unchanged
@@ -475,11 +475,7 @@ impl Store {
         for key in keys {
             let basis = match snap.answers.iter().find(|a| a.key == *key) {
                 Some(a) if a.status == Status::Confirmed => Basis::Confirmed(support(a)),
-                None if key == "blocker"
-                    && !snap.excluded
-                    && snap.evidence.iter().all(|e| !e.claims.is_empty())
-                    && full_coverage(&tx, project).await? =>
-                {
+                None if key == "blocker" && full_coverage(&tx, &snap).await? => {
                     Basis::NoRecordedBlocker(coverage(&snap))
                 }
                 _ => {
@@ -720,8 +716,7 @@ async fn read_task(
     let completed_set: Vec<String> = row.try_get(3)?;
     let (completed, remaining): (Vec<_>, Vec<_>) =
         steps.into_iter().partition(|s| completed_set.contains(s));
-    let full = !dependencies.contains_key("blocker")
-        || (!s.excluded && full_coverage(tx, project).await?);
+    let full = !dependencies.contains_key("blocker") || full_coverage(tx, s).await?;
     let new_gap = row.try_get::<_, i64>(4)? != excluded_prompts(tx, s).await?;
     let incomplete = new_gap || s.awaiting_transcript || s.failed > 0;
     let current = if incomplete {

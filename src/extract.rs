@@ -6,7 +6,7 @@
 //! unrelated clauses. Within this exercise "owns it" and bare deadline
 //! corrections refer to the single migration. Do not generalize that assumption
 //! to conversations with multiple work items.
-use crate::model::{Claim, Kind, Message, Role};
+use crate::model::{Claim, Evidence, Kind, Message, Role};
 use chrono::{Datelike, NaiveDate};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -135,6 +135,25 @@ fn disavows_choice(sentence: &str) -> bool {
 }
 
 pub fn extract(m: &Message) -> Vec<Claim> {
+    extract_with_coverage(m).0
+}
+
+/// A recognized fact is useful even if it shares a message with unparsed
+/// text. A plan relying on the absence of blockers needs the whole message.
+pub(crate) fn covers_blocker_check(e: &Evidence) -> bool {
+    if e.claims.is_empty() {
+        return false;
+    }
+    // Match the original project label used by the transcript worker.
+    if e.message.project.starts_with("sim-") {
+        let mut original = e.message.clone();
+        original.project = e.origin.project.clone().unwrap_or_default();
+        return extract_with_coverage(&original).1;
+    }
+    extract_with_coverage(&e.message).1
+}
+
+fn extract_with_coverage(m: &Message) -> (Vec<Claim>, bool) {
     // Splitting a quote first could turn an embedded second sentence into a
     // new instruction by the person quoting it. Abstain on the entire passage.
     let normalized = m.text.replace('’', "'");
@@ -151,24 +170,37 @@ pub fn extract(m: &Message) -> Vec<Claim> {
             r"cancel|disregard|ignore|retract|scratch that|never mind|just kidding|just a proposal)\b.*")
             .is_match(normalized)
     {
-        return vec![];
+        return (vec![], false);
     }
     let mut out = Vec::new();
+    let mut covered = restatement.is_none();
     for sentence in normalized.split_inclusive(['.', '?', '!']) {
         let sentence = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
         let question = sentence.ends_with('?');
         let text = sentence.trim_end_matches(['.', '?', '!']).trim();
         if disavows_choice(text) {
-            return vec![];
+            return (vec![], false);
         }
         let Some((effective_on, text)) = dated(text, m.said_on) else {
+            covered = false;
             continue;
         };
         let (body, reason) = match text.split_once(" because ") {
             Some((body, why)) if !why.is_empty() => (body, Some(why)),
             _ => (text, None),
         };
-        for (key, value, kind) in parse(body, question, m) {
+        let candidates = parse(body, question, m);
+        // Reasons are free text. A simple statement that options are being
+        // compared is understood context, without adding a new choice.
+        covered &= reason.is_none()
+            && (!candidates.is_empty()
+                || text.is_empty()
+                || clause!(
+                    r"(?:i(?:'m| am)|we(?:'re| are)) (?:still )?(?:comparing|evaluating) ",
+                    r"(?:databases|languages|(?:memory )?engines)"
+                )
+                .is_match(text));
+        for (key, value, kind) in candidates {
             if needs_subject && !matches!(kind, Kind::Change | Kind::Open | Kind::Resolution) {
                 continue;
             }
@@ -190,7 +222,7 @@ pub fn extract(m: &Message) -> Vec<Claim> {
         .map(|c| c.key.clone())
         .collect();
     out.retain(|claim| !disputed.contains(&claim.key) || claim.kind == Kind::Open);
-    out
+    (out, covered)
 }
 
 type Candidate = (&'static str, String, Kind);
