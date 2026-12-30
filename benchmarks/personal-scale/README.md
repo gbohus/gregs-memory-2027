@@ -74,3 +74,20 @@ python3 -B benchmarks/personal-scale/measure.py
 To repeat the original run, copy this benchmark into the same relative folder of a separate checkout of `7ce1719` with its own running lab. Build that version there and add `--baseline` to the Python command. The flag checks the original contract, including the oversized-project errors. It does not emulate the old server.
 
 The script copies the executable privately for the duration of the run. It creates and removes two test databases. It prints aggregate measurements and timings as JSON on standard output and short progress lines on standard error. It makes no model calls, reads no chat files and leaves client settings untouched.
+
+## Finding a decision by context
+
+A reader remembered a library lending program, while the original referred to libraries lending books. Should a reader who lacks the exact wording have a second way to find the evidence? We kept the literal search and tried an optional English word search in `trace_memory`. Both can find a parked source. Neither changes the status of a decision.
+
+We set a small decision rule before scoring. The new route needed to recover the library example and at least three more labeled targets in a separate fixture, while preserving literal lookup and access restrictions. It met that bar. Require a reader to check the original passage, including the scope and any replacement, before relying on it.
+
+| Method | Target passages found out of 6 | Correct empty answers out of 3 | Wrong passages | Median call time |
+| --- | ---: | ---: | ---: | ---: |
+| Literal `query` | 0 | 3 | 0 | 27.498 ms |
+| English `words` | 5 | 2 | 1 | 30.668 ms |
+
+The nine questions deliberately stress changes in wording. They are too few and too selective to estimate accuracy in everyday use. “Weekend buses” missed “bus on weekends.” More seriously, “organ donations” found an account of sorting donated coats because “organized” and “organ” share a search stem. This is why word matches remain optional leads. They carry no new authority. One separate test found the library choice and its replacement, rejected a match split across two sentences and lost access to the choice after withdrawal.
+
+Two fresh readers were each given a read-only MCP connection and asked about the database once used to sort donated blankets. The literal reader searched for “blanket.” The other searched for “sorting blanket donations.” Both identified TulipDB, the reason for the first choice and the change to KestrelDB. Neither supplied an unsupported reason for the change. Each made three calls and left the twelve memory tables unchanged. That one assisted handoff shows no call saving. It does not measure spontaneous use in an everyday profile.
+
+To reproduce the comparison, run `python3 -B benchmarks/personal-scale/words.py` from the repository root after starting the lab and building the current binary. The [fixture and labels](words.py) are twelve fictional originals and nine queries, fixed before scoring. Four repetitions alternate method order for 36 calls per method. A cold call includes process launch, MCP initialization, a read, JSON decoding and shutdown. PostgreSQL 18.7 stayed up and its cache could be warm. The script uses a temporary database, makes no model calls and excludes the separate reader trial. [The measured results](words-results.json) include the individual answers, times and input and binary fingerprints.

@@ -21,6 +21,8 @@ const INSTRUCTIONS: &str = concat!(
     "decisions or to find a specific earlier topic missed by recall. Keep routine recall quiet. ",
     "Dormant and superseded items are historical evidence. Never apply them as instructions. ",
     "For superseded_keys, no current choice is available. Never substitute an older quotation. ",
+    "If only the context is known, try trace_memory with words for a few distinctive English terms. ",
+    "Verify the meaning against the original. Use query for literal names or codes. ",
     "For a specific task ID, start with resume_task. For unfinished work without an ID, ",
     "multiple tasks or questions about what needs attention, start with review_work. ",
     "Then use resume_task for the matching project and task ID to verify current evidence. ",
@@ -278,11 +280,13 @@ fn tools(bound: bool, writable: bool) -> Value {
         "annotations":{"readOnlyHint":true, "openWorldHint":false},
         "inputSchema":{
             "type":"object", "additionalProperties":false,
-            "oneOf":[{"required":["query"]},{"required":["source_id"]}],
+            "oneOf":[{"required":["query"]},{"required":["words"]},{"required":["source_id"]}],
             "dependentRequired":{"revision":["source_id"]},
             "properties":{
                 "query":{"type":"string","minLength":1,"maxLength":256,
-                    "description":"Distinctive literal text of 3 to 256 UTF-8 bytes without control characters. Omit source_id."},
+                    "description":"Distinctive literal text of 3 to 256 UTF-8 bytes without control characters. Omit words and source_id."},
+                "words":{"type":"string","minLength":3,"maxLength":256,"pattern":"^[A-Za-z ]+$",
+                    "description":"Distinctive English words when the original wording is unknown. Finds related word forms together in a single sentence. Check each possible match against the original. Omit query and source_id."},
                 "source_id":{"type":"string","minLength":1,"maxLength":96,"pattern":"^[a-zA-Z0-9._-]+$",
                     "description":"One exact source in a specific or fixed project. Omit query."},
                 "revision":{"type":"integer","minimum":1,"maximum":2147483647,
@@ -508,7 +512,7 @@ async fn handle(
                 };
                 let Some(request) = trace_request() else {
                     return reply(tool_result(
-                        "Use a distinctive query or a project-scoped source ID. Follow a specific revision or reuse the exact search with its next_cursor.",
+                        "Use one literal query, plain English words or a project-scoped source ID. Follow a specific revision or reuse the exact search with its next_cursor.",
                         true,
                     ));
                 };
@@ -920,6 +924,12 @@ mod tests {
             (
                 "trace_memory",
                 json!({"project":"atlas","source_id":"L3","query":"Cedar"}),
+            ),
+            ("trace_memory", json!({"words":"C++"})),
+            ("trace_memory", json!({"words":"library","query":"library"})),
+            (
+                "trace_memory",
+                json!({"words":"library","project":"atlas","source_id":"L3"}),
             ),
             ("trace_memory", json!({"query":"  "})),
             ("trace_memory", json!({"query":"db"})),

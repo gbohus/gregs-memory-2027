@@ -105,10 +105,13 @@ enum Command {
         project: Option<String>,
         #[arg(
             long,
-            required_unless_present = "source_id",
-            conflicts_with = "source_id"
+            required_unless_present_any = ["source_id","words"],
+            conflicts_with_all = ["source_id","words"]
         )]
         query: Option<String>,
+        /// Look for forms of English words together in one original sentence.
+        #[arg(long, conflicts_with = "source_id")]
+        words: Option<String>,
         #[arg(long, requires = "project")]
         source_id: Option<String>,
         /// Follow a specific revision even if it falls outside the first page.
@@ -277,6 +280,7 @@ async fn main() -> Result<()> {
         Command::Trace {
             project,
             query,
+            words,
             source_id,
             revision,
             cursor,
@@ -284,6 +288,7 @@ async fn main() -> Result<()> {
             db.trace_page(&greg_memory::TraceRequest {
                 project,
                 query,
+                words,
                 source_id,
                 revision,
                 cursor,

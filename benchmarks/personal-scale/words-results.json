@@ -1,0 +1,180 @@
+{
+  "totals": {
+    "query": {
+      "hits": 0,
+      "misses": 6,
+      "false_positives": 0,
+      "correct_empty": 3,
+      "median_ms": 27.498
+    },
+    "words": {
+      "hits": 5,
+      "misses": 1,
+      "false_positives": 1,
+      "correct_empty": 2,
+      "median_ms": 30.668
+    }
+  },
+  "cases": [
+    {
+      "term": "delayed shipments",
+      "expected": [
+        "a11"
+      ],
+      "query": [],
+      "words": [
+        "a11"
+      ]
+    },
+    {
+      "term": "trimmed hedge",
+      "expected": [
+        "a10"
+      ],
+      "words": [
+        "a10"
+      ],
+      "query": []
+    },
+    {
+      "term": "piano tuning",
+      "expected": [],
+      "query": [],
+      "words": []
+    },
+    {
+      "term": "archiving waivers",
+      "expected": [
+        "a3"
+      ],
+      "words": [
+        "a3"
+      ],
+      "query": []
+    },
+    {
+      "term": "rechargeable battery",
+      "expected": [
+        "a2"
+      ],
+      "query": [],
+      "words": [
+        "a2"
+      ]
+    },
+    {
+      "term": "organ donations",
+      "expected": [],
+      "words": [
+        "a7"
+      ],
+      "query": []
+    },
+    {
+      "term": "weekend buses",
+      "expected": [
+        "a6"
+      ],
+      "query": [],
+      "words": []
+    },
+    {
+      "term": "bicycle helmets",
+      "expected": [],
+      "words": [],
+      "query": []
+    },
+    {
+      "term": "organizing donations",
+      "expected": [
+        "a7"
+      ],
+      "query": [],
+      "words": [
+        "a7"
+      ]
+    }
+  ],
+  "samples_ms_in_case_order": {
+    "query": [
+      30.921,
+      29.695,
+      28.485,
+      27.335,
+      28.262,
+      27.162,
+      28.165,
+      26.721,
+      27.492,
+      24.844,
+      26.419,
+      28.481,
+      26.753,
+      27.201,
+      26.364,
+      26.1,
+      26.953,
+      27.125,
+      26.796,
+      27.271,
+      27.504,
+      26.381,
+      27.058,
+      26.439,
+      27.951,
+      27.924,
+      29.558,
+      28.625,
+      28.021,
+      29.284,
+      28.026,
+      27.561,
+      28.012,
+      28.656,
+      29.275,
+      26.628
+    ],
+    "words": [
+      34.205,
+      33.659,
+      31.51,
+      32.037,
+      30.644,
+      35.038,
+      31.83,
+      30.692,
+      27.379,
+      26.818,
+      27.279,
+      26.367,
+      32.222,
+      30.403,
+      30.565,
+      30.744,
+      30.137,
+      31.257,
+      30.403,
+      32.452,
+      30.299,
+      30.095,
+      29.631,
+      30.556,
+      28.613,
+      31.055,
+      30.222,
+      29.135,
+      29.894,
+      30.947,
+      30.33,
+      31.324,
+      33.775,
+      32.946,
+      32.092,
+      31.537
+    ]
+  },
+  "postgres": "18.7",
+  "fixture_sha256": "617197916b34cdadfc7f83dd28b8ac7d861a05508162331072ddd8fb7dff0fc9",
+  "binary_sha256": "80b71f7c84395c124507b451d9a666fca27ccf49d0c63b71d468ceef71dabdca",
+  "rounds": 4
+}

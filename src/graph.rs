@@ -366,6 +366,7 @@ pub(crate) async fn endings(
 pub struct TraceRequest {
     pub project: Option<String>,
     pub query: Option<String>,
+    pub words: Option<String>,
     pub source_id: Option<String>,
     pub revision: Option<i32>,
     pub cursor: Option<String>,
@@ -376,13 +377,17 @@ impl TraceRequest {
         if let Some(id) = self.project.as_deref() {
             valid_id(id)?;
         }
-        match (self.query.as_deref(), self.source_id.as_deref()) {
-            (Some(q), None)
+        match (self.query.as_deref(), self.words.as_deref(), self.source_id.as_deref()) {
+            (Some(q), None, None)
                 if (3..=256).contains(&q.trim().len()) && q.len() <= 256
                     && !q.chars().any(char::is_control) && self.revision.is_none() => {}
-            (None, Some(id)) if self.project.is_some() && self.revision.is_none_or(|r| r>0) => valid_id(id)?,
+            (None,Some(w),None)
+                if (3..=256).contains(&w.trim().len()) && w.len()<=256
+                    && w.bytes().all(|c|c.is_ascii_alphabetic() || c==b' ')
+                    && self.revision.is_none()=>{}
+            (None,None,Some(id)) if self.project.is_some() && self.revision.is_none_or(|r| r>0) => valid_id(id)?,
             _ => return Err(LabError::Invalid(
-                "Specify a topic of 3 to 256 bytes, or one project and source ID with an optional positive revision.",
+                "Specify one literal topic, plain English words, or a project and source ID with an optional revision.",
             ).into()),
         }
         let Some(cursor) = self.cursor.as_deref() else {
@@ -430,6 +435,7 @@ impl Store {
         let anchor = request.validate()?;
         let project = request.project.as_deref();
         let query = request.query.as_deref();
+        let words = request.words.as_deref().map(str::trim);
         let source_id = request.source_id.as_deref();
         let mut db = self.client().await?;
         let tx = db
@@ -440,8 +446,16 @@ impl Store {
             .await?;
         // Exact IDs never cross scopes. A revoked original can't be found
         // directly, through another version, or as an edge endpoint.
+        // Word forms are a discovery aid only. Match in one sentence, and
+        // require ignored words literally so a negation isn't dropped. A
+        // query consisting solely of stop words cannot broaden the search.
         let rows=tx.query(
-            "WITH permitted AS NOT MATERIALIZED (
+            "WITH terms AS MATERIALIZED (
+               SELECT plainto_tsquery('english', $9::text) AS needed,
+                      ARRAY(SELECT w FROM unnest(string_to_array(lower($9),' ')) w
+                       WHERE w<>'' AND length(to_tsvector('english',w))=0) AS common
+               WHERE $9 IS NOT NULL
+             ), permitted AS NOT MATERIALIZED (
              SELECT s.*,o.speaker,o.role,o.forgotten_at IS NOT NULL AS dormant,l.location,
                 EXISTS (SELECT FROM gm.intake_slots k JOIN gm.intake_sessions i USING(session_id)
                      WHERE i.project=s.project AND k.source_id=s.source_id AND k.reverted_at IS NOT NULL) AS reverted
@@ -456,7 +470,12 @@ impl Store {
                     OR strpos(lower(l.location->>'conversation'),lower($2))>0
                     OR strpos(lower(l.location->>'project'),lower($2))>0
                     OR EXISTS (SELECT FROM jsonb_array_elements(s.claims) c
-                       WHERE c->>'kind'<>'inference' AND lower(c->>'key')=lower($2)))))
+                       WHERE c->>'kind'<>'inference' AND lower(c->>'key')=lower($2))))
+                  OR ($9 IS NOT NULL AND EXISTS (
+                       SELECT FROM terms t, regexp_split_to_table(s.body, '[.!?;\n]+') line
+                       WHERE to_tsvector('english',line) @@ t.needed
+                         AND (cardinality(t.common)=0 OR
+                           tsvector_to_array(to_tsvector('simple',line)) @> t.common))))
              ), anchor AS (
                 SELECT learned_on,revision,project,source_id FROM permitted
                  WHERE (project,source_id,revision)=($6::text,$7::text,$8::integer)
@@ -469,7 +488,7 @@ impl Store {
                        AND (p.project,p.source_id)>(a.project,a.source_id)))
              ORDER BY p.learned_on DESC,p.revision DESC,p.project,p.source_id LIMIT 11",
             &[&project,&query.map(str::trim),&source_id,&EXTRACTOR,&request.revision,
-              &anchor.map(|a|a.0), &anchor.map(|a|a.1), &anchor.map(|a|a.2)]).await?;
+              &anchor.map(|a|a.0), &anchor.map(|a|a.1), &anchor.map(|a|a.2),&words]).await?;
         if anchor.is_some() && rows.is_empty() {
             return Err(LabError::Invalid(
                 "History changed or the cursor does not match. Restart the search.",
@@ -567,6 +586,11 @@ impl Store {
         tx.commit().await?;
         let mut page = json!({"matches":matches,"more":more,
             "guidance":"History is context. Use current answers for decisions and recheck before acting. Edited-out turns marked reverted are history only. Other dormant sources stay dormant until explicitly restored."});
+        if words.is_some() {
+            page["match_note"] = json!(
+                "Possible English word matches. Different meanings can share a word form. Check the original wording, including negation, attribution and scope, before using a result."
+            );
+        }
         if more {
             page["next_cursor"] = json!(last);
         }

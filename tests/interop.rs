@@ -580,6 +580,53 @@ fn personal_recall_keeps_identical_source_ids_in_their_own_projects() -> Result<
 
 #[test]
 #[ignore = "requires scripts/lab test"]
+fn historical_words_match_one_sentence_without_reviving_a_parked_choice() -> Result<()> {
+    let project = "offline-books";
+    let original =
+        "I chose ElmDB as the database because remote libraries were lending books offline.";
+    let change = "We changed the database to OakDB.";
+    let distractor = "The libraries needed repairs. The bank was lending to farmers.";
+    for (scope, source, day, text) in [
+        (project, "first", "2027-01-03", original),
+        (project, "switch", "2027-01-04", change),
+        ("town-news", "first", "2027-01-03", distractor),
+    ] {
+        let mut writer = Gm::start(&["capture"])?;
+        writer.send(json!({
+            "request_id":source, "message":{
+                "project":scope,"source_id":source,"revision":1,"speaker":"Riley","role":"lead",
+                "said_on":day,"learned_on":day,"text":text
+            }
+        }))?;
+        writer.close()?;
+    }
+    cli(&["worker", "--drain"])?;
+    cli(&["forget", "--project", project, "--source-id", "first"])?;
+
+    let mut reader = Gm::mcp(None)?;
+    let literal = reader.call(2, "trace_memory", json!({"query":"library lend"}))?;
+    assert_eq!(literal["matches"], json!([]));
+    let words = json!({"words":"library lend"});
+    let history = reader.call(3, "trace_memory", words.clone())?;
+    assert_eq!(history["matches"].as_array().unwrap().len(), 1);
+    let hit = &history["matches"][0];
+    assert_eq!(hit["project"], project);
+    assert_eq!(hit["text"], original);
+    assert_eq!(hit["dormant"], true);
+    assert_eq!(hit["current"][0]["value"], "OakDB");
+    let link = &hit["superseded_by"][0];
+    assert_eq!(link["reason"], "change");
+    assert_eq!(link["to"], json!({"source_id":"switch","revision":1}));
+
+    cli(&["revoke", "--project", project, "--source-id", "first"])?;
+    let hidden = reader.call(4, "trace_memory", words)?;
+    assert_eq!(hidden["matches"], json!([]));
+    reader.close()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
 fn matching_an_old_source_preserves_the_latest_choice_and_rechecks_access() -> Result<()> {
     let project = "lantern-a0101130";
     let control = "lantern-a0101131";

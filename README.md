@@ -60,6 +60,8 @@ A reviewed replacement can name the plan it supersedes. The operator uses a new 
 ./scripts/lab gm resume --project "$project" --task T17
 ```
 
+If only the context comes to mind, try `./scripts/lab gm trace --words "library lend"`. This finds related English word forms in the same original sentence. Use `--query` for literal names. Read the whole message and check what is current before acting. The [comparison](benchmarks/personal-scale/README.md#finding-a-decision-by-context) includes a wrong match and a miss.
+
 Search history returns whole messages in pages. To continue, repeat the same `trace` command with `--cursor` and its `next_cursor` value. To inspect a specific version directly, use `./scripts/lab gm trace --project "$project" --source-id msg_u02 --revision 1`.
 
 The first resume should report `paused_for_review`. The trace retrieves the original without restoring it. The final resume can offer `prepare` again if the same decision still governs. A new decision can supersede the restored one. History links run from the earlier claim to the replacement, with the topic, reason, effective date and both source revisions. A clear correction repairs a mistaken account. A change applies from its effective date. Neither permits a new step merely because somebody read the history.
