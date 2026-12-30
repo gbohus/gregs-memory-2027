@@ -249,7 +249,7 @@ fn decode_link(row: &tokio_postgres::Row) -> Result<ClaimLink> {
     })
 }
 
-fn has_branch(evidence: &[Evidence]) -> bool {
+pub(crate) fn has_branch(evidence: &[Evidence]) -> bool {
     evidence
         .iter()
         .any(|e| e.origin.native_position.is_some_and(|p| p.fork.is_some()))

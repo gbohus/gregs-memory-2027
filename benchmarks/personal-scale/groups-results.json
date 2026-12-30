@@ -1,0 +1,311 @@
+{
+  "binary_sha256": {
+    "baseline": "29ab8f76944bfe0f473e9d95ce4c2798afda667a9de9caaf813a293052a6f787",
+    "candidate": "8e414b80971513a3dfcd1819ebc711ec0ce7f5e8f05a8301f34d4646781c9d06"
+  },
+  "postgres": "18.7",
+  "trials": [
+    {
+      "groups": 1000,
+      "hit_summary": {
+        "baseline": {
+          "hits": 3,
+          "errors": 0,
+          "success_median": {
+            "cold_ms": 1030.962,
+            "handshake_ms": 25.673,
+            "read_ms": 990.602,
+            "tool_bytes": 1169,
+            "wire_bytes": 1433
+          }
+        },
+        "candidate": {
+          "hits": 3,
+          "errors": 0,
+          "success_median": {
+            "cold_ms": 76.684,
+            "handshake_ms": 40.078,
+            "read_ms": 38.32,
+            "tool_bytes": 1169,
+            "wire_bytes": 1433
+          }
+        }
+      },
+      "calls_in_order": [
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 1030.962,
+          "handshake_ms": 23.442,
+          "read_ms": 1007.52,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 392.859,
+          "handshake_ms": 345.018,
+          "read_ms": 47.841,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 64.62,
+          "handshake_ms": 26.301,
+          "read_ms": 38.32,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 988.855,
+          "handshake_ms": 25.673,
+          "read_ms": 963.182,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 1033.644,
+          "handshake_ms": 43.042,
+          "read_ms": 990.602,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 76.684,
+          "handshake_ms": 40.078,
+          "read_ms": 36.606,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        }
+      ]
+    },
+    {
+      "groups": 4000,
+      "hit_summary": {
+        "baseline": {
+          "hits": 3,
+          "errors": 0,
+          "success_median": {
+            "cold_ms": 3889.64,
+            "handshake_ms": 40.608,
+            "read_ms": 3846.923,
+            "tool_bytes": 1169,
+            "wire_bytes": 1433
+          }
+        },
+        "candidate": {
+          "hits": 3,
+          "errors": 0,
+          "success_median": {
+            "cold_ms": 166.951,
+            "handshake_ms": 42.456,
+            "read_ms": 124.082,
+            "tool_bytes": 1169,
+            "wire_bytes": 1433
+          }
+        }
+      },
+      "calls_in_order": [
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 148.882,
+          "handshake_ms": 25.736,
+          "read_ms": 123.146,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 3889.64,
+          "handshake_ms": 43.751,
+          "read_ms": 3845.889,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 3926.937,
+          "handshake_ms": 40.608,
+          "read_ms": 3886.329,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 167.002,
+          "handshake_ms": 42.92,
+          "read_ms": 124.082,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 166.951,
+          "handshake_ms": 42.456,
+          "read_ms": 124.495,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 3886.472,
+          "handshake_ms": 39.548,
+          "read_ms": 3846.923,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        }
+      ]
+    },
+    {
+      "groups": 6000,
+      "hit_summary": {
+        "baseline": {
+          "hits": 0,
+          "errors": 3,
+          "success_median": null
+        },
+        "candidate": {
+          "hits": 3,
+          "errors": 0,
+          "success_median": {
+            "cold_ms": 222.491,
+            "handshake_ms": 43.4,
+            "read_ms": 178.309,
+            "tool_bytes": 1169,
+            "wire_bytes": 1433
+          }
+        }
+      },
+      "calls_in_order": [
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 5028.78,
+          "handshake_ms": 25.152,
+          "read_ms": 5003.629,
+          "tool_bytes": 55,
+          "wire_bytes": 144,
+          "error": "Recall unavailable. Report uncertainty and retry later."
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 223.126,
+          "handshake_ms": 43.4,
+          "read_ms": 179.726,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 222.491,
+          "handshake_ms": 44.183,
+          "read_ms": 178.309,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 5047.938,
+          "handshake_ms": 44.361,
+          "read_ms": 5003.577,
+          "tool_bytes": 55,
+          "wire_bytes": 144,
+          "error": "Recall unavailable. Report uncertainty and retry later."
+        },
+        {
+          "variant": "baseline",
+          "case": "hit",
+          "cold_ms": 5048.212,
+          "handshake_ms": 44.182,
+          "read_ms": 5004.03,
+          "tool_bytes": 55,
+          "wire_bytes": 144,
+          "error": "Recall unavailable. Report uncertainty and retry later."
+        },
+        {
+          "variant": "candidate",
+          "case": "hit",
+          "cold_ms": 213.694,
+          "handshake_ms": 36.304,
+          "read_ms": 177.39,
+          "tool_bytes": 1169,
+          "wire_bytes": 1433
+        },
+        {
+          "variant": "candidate",
+          "case": "miss",
+          "cold_ms": 221.408,
+          "handshake_ms": 43.507,
+          "read_ms": 177.901,
+          "tool_bytes": 29,
+          "wire_bytes": 125
+        },
+        {
+          "variant": "baseline",
+          "case": "miss",
+          "cold_ms": 5045.948,
+          "handshake_ms": 42.529,
+          "read_ms": 5003.418,
+          "tool_bytes": 55,
+          "wire_bytes": 144,
+          "error": "Recall unavailable. Report uncertainty and retry later."
+        },
+        {
+          "variant": "baseline",
+          "case": "scoped",
+          "cold_ms": 46.694,
+          "handshake_ms": 40.415,
+          "read_ms": 6.279,
+          "tool_bytes": 1140,
+          "wire_bytes": 1398
+        },
+        {
+          "variant": "candidate",
+          "case": "scoped",
+          "cold_ms": 32.539,
+          "handshake_ms": 27.428,
+          "read_ms": 5.111,
+          "tool_bytes": 1140,
+          "wire_bytes": 1398
+        },
+        {
+          "variant": "candidate",
+          "case": "directory",
+          "cold_ms": 208.501,
+          "handshake_ms": 26.513,
+          "read_ms": 181.987,
+          "tool_bytes": 19681,
+          "wire_bytes": 21835
+        },
+        {
+          "variant": "baseline",
+          "case": "directory",
+          "cold_ms": 5046.845,
+          "handshake_ms": 43.106,
+          "read_ms": 5003.739,
+          "tool_bytes": 55,
+          "wire_bytes": 144,
+          "error": "Recall unavailable. Report uncertainty and retry later."
+        }
+      ]
+    }
+  ]
+}

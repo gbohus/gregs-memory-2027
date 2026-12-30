@@ -5,7 +5,11 @@ use anyhow::{Context, Result, ensure};
 use chrono::{Datelike, NaiveDate};
 use serde::Serialize;
 use std::{
-    collections::HashSet, env, os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc,
+    collections::{HashMap, HashSet},
+    env,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::{Notify, Semaphore};
@@ -16,16 +20,16 @@ const SCHEMA: &str = include_str!("../sql/001_lab.sql");
 pub(crate) const EXTRACTOR: i32 = 9;
 // Discover visible work and unfinished conversations, including those that
 // have not yielded their first message. A withdrawn origin alone is hidden.
-const PERSONAL_SCOPES: &str =
-    "SELECT project FROM gm.origins WHERE revoked_at IS NULL AND forgotten_at IS NULL
-     UNION SELECT i.project FROM gm.intake_sessions i
+const PERSONAL_SCOPES: &str = "SELECT project, count(source_id) FROM (
+     SELECT project,source_id FROM gm.origins WHERE revoked_at IS NULL AND forgotten_at IS NULL
+     UNION ALL SELECT i.project,NULL FROM gm.intake_sessions i
      WHERE i.paused OR i.partial OR EXISTS (
        SELECT FROM gm.intake_slots s WHERE s.session_id=i.session_id
        AND (s.state IN ('missing','filtered','paused') OR
             (s.conflict_since IS NOT NULL AND s.state='stored' AND EXISTS (
                SELECT FROM gm.origins o WHERE o.project=i.project AND o.source_id=s.source_id
                  AND o.revoked_at IS NULL AND o.forgotten_at IS NULL))))
-     ORDER BY project";
+     ) scopes GROUP BY project ORDER BY project";
 
 #[derive(Debug, thiserror::Error)]
 pub enum LabError {
@@ -458,18 +462,34 @@ impl Store {
             .read_only(true)
             .start()
             .await?;
+        let rows = tx.query(PERSONAL_SCOPES, &[]).await?;
         let mut groups = Vec::new();
-        for row in tx.query(PERSONAL_SCOPES, &[]).await? {
-            let view = snapshot(&tx, row.try_get(0)?, lens.clone()).await?;
-            if !view.evidence.is_empty()
+        // A nonmatching group can still carry a warning about pending work.
+        // Limit the raw rows held while decoding. Each group stays intact
+        // even if a single project alone exceeds the usual source budget.
+        let mut batch = Vec::new();
+        const SOURCES: i64 = 128;
+        let mut remaining = SOURCES;
+        for row in &rows {
+            let size = row.try_get::<_, i64>(1)?.max(1);
+            if !batch.is_empty() && size > remaining {
+                groups.extend(snapshots(&tx, &batch, &lens).await?);
+                batch.clear();
+                remaining = SOURCES;
+            }
+            batch.push(row.try_get(0)?);
+            remaining -= size;
+        }
+        if !batch.is_empty() {
+            groups.extend(snapshots(&tx, &batch, &lens).await?);
+        }
+        groups.retain(|view| {
+            !view.evidence.is_empty()
                 || view.pending > 0
                 || view.failed > 0
                 || view.awaiting_transcript
                 || view.excluded
-            {
-                groups.push(view);
-            }
-        }
+        });
         tx.commit().await?;
         Ok(groups)
     }
@@ -630,31 +650,51 @@ pub(crate) async fn snapshot(
     project: &str,
     lens: Lens,
 ) -> Result<Snapshot> {
-    valid_id(project)?;
-    validate_lens(&lens)?;
-    let coverage=db.query_one(
-        "SELECT COALESCE(bool_or(
-            i.partial AND ($2::date IS NULL OR i.partial_since <= $2)
-            OR k.state='missing' AND k.part='prompt' AND ($2::date IS NULL OR k.observed_at::date <= $2)
-            OR k.conflict_since IS NOT NULL AND k.state='stored'
-               AND ($2::date IS NULL OR k.conflict_since <= $2)
-               AND EXISTS (SELECT FROM gm.origins o WHERE o.project=i.project AND o.source_id=k.source_id
-                             AND o.revoked_at IS NULL AND o.forgotten_at IS NULL)
-        ),false),
-        COALESCE(bool_or(i.paused OR (k.state IN ('paused','filtered','missing')
-              AND ($2::date IS NULL OR k.observed_at::date <= $2))),false),
-        (SELECT count(*) FILTER (WHERE s.state='pending') FROM gm.origins o
-         JOIN gm.sources s USING(project,source_id)
-         WHERE o.project=$1 AND o.forgotten_at IS NOT NULL AND o.revoked_at IS NULL
-              AND ($2::date IS NULL OR s.learned_on <= $2) AND s.state <> 'ready'),
-        (SELECT count(*) FROM gm.origins o JOIN gm.sources s USING(project,source_id)
-         WHERE o.project=$1 AND o.forgotten_at IS NOT NULL AND o.revoked_at IS NULL
-              AND ($2::date IS NULL OR s.learned_on <= $2) AND s.state='failed')
-        FROM gm.intake_sessions i LEFT JOIN gm.intake_slots k
-          ON k.session_id=i.session_id AND (k.reverted_at IS NULL OR k.reverted_at::date > $2)
-        WHERE i.project=$1", &[&project,&lens.known_by]).await?;
-    let awaiting_transcript = coverage.try_get::<_, bool>(0)?;
-    let excluded = coverage.try_get::<_, bool>(1)?;
+    snapshots(db, &[project], &lens)
+        .await?
+        .pop()
+        .context("Missing project snapshot")
+}
+
+// A lateral subquery keeps revisions, intake gaps and message IDs scoped
+// to one project even when several projects reuse the same IDs.
+async fn snapshots(
+    db: &impl GenericClient,
+    projects: &[&str],
+    lens: &Lens,
+) -> Result<Vec<Snapshot>> {
+    validate_lens(lens)?;
+    for project in projects {
+        valid_id(project)?;
+    }
+    let coverage = db.query(
+        "SELECT intake.*, hidden.*, p.project
+         FROM unnest($1::text[]) WITH ORDINALITY p(project, n)
+         CROSS JOIN LATERAL (
+           SELECT COALESCE(bool_or(
+               i.partial AND ($2::date IS NULL OR i.partial_since <= $2)
+               OR k.state='missing' AND k.part='prompt' AND ($2::date IS NULL OR k.observed_at::date <= $2)
+               OR k.conflict_since IS NOT NULL AND k.state='stored'
+                  AND ($2::date IS NULL OR k.conflict_since <= $2)
+                  AND EXISTS (SELECT FROM gm.origins o WHERE o.project=i.project AND o.source_id=k.source_id
+                                AND o.revoked_at IS NULL AND o.forgotten_at IS NULL)
+           ),false) AS awaiting,
+           COALESCE(bool_or(i.paused OR (k.state IN ('paused','filtered','missing')
+                AND ($2::date IS NULL OR k.observed_at::date <= $2))),false) AS excluded
+           FROM gm.intake_sessions i LEFT JOIN gm.intake_slots k
+             ON k.session_id=i.session_id AND (k.reverted_at IS NULL OR k.reverted_at::date > $2)
+           WHERE i.project=p.project
+         ) intake
+         CROSS JOIN LATERAL (
+           SELECT count(*) FILTER (WHERE s.state='pending') AS parked_pending,
+                  count(*) FILTER (WHERE s.state='failed') AS parked_failed,
+                  count(*) > 0 AS has_hidden
+           FROM gm.origins o LEFT JOIN gm.sources s
+             ON (s.project,s.source_id)=(o.project,o.source_id) AND o.revoked_at IS NULL
+               AND ($2::date IS NULL OR s.learned_on <= $2) AND s.state<>'ready'
+           WHERE o.project=p.project AND (o.forgotten_at IS NOT NULL OR o.revoked_at IS NOT NULL)
+         ) hidden ORDER BY p.n", &[&projects, &lens.known_by]).await?;
+    ensure!(coverage.len() == projects.len(), "Missing project coverage");
     let rows = db
         .query(
             "SELECT e.*,loc.location,slot.identity_known_on,slot.time_known_on,slot.native_position,
@@ -666,11 +706,11 @@ pub(crate) async fn snapshot(
                      FROM gm.locations r WHERE (r.project,r.source_id,r.revision)=(e.project,e.source_id,e.revision)
                      AND ($2::date IS NULL OR r.observed_on <= $2)
                      AND ($3::date IS NULL OR r.observed_on <= $3)), '[]'::jsonb) AS refs
-             FROM (
+             FROM unnest($1::text[]) p(project) CROSS JOIN LATERAL (
             SELECT DISTINCT ON (s.source_id) s.*,o.speaker,o.role,
                 min(s.recorded_at) OVER (PARTITION BY s.source_id) AS first_seen
             FROM gm.sources s JOIN gm.origins o USING (project,source_id)
-            WHERE s.project=$1 AND o.revoked_at IS NULL AND o.forgotten_at IS NULL
+            WHERE s.project=p.project AND o.revoked_at IS NULL AND o.forgotten_at IS NULL
               AND ($2::date IS NULL OR s.learned_on <= $2)
             ORDER BY s.source_id,s.revision DESC
          ) e JOIN gm.locations loc ON (loc.project,loc.source_id)=(e.project,e.source_id)
@@ -681,9 +721,36 @@ pub(crate) async fn snapshot(
             ORDER BY e.said_on,CASE WHEN slot.time_known_on>$2 THEN NULL
               ELSE (loc.location->>'sent_at')::timestamptz END NULLS LAST,
                      e.first_seen,e.source_id",
-            &[&project, &lens.known_by, &lens.as_of],
+            &[&projects, &lens.known_by, &lens.as_of],
         )
         .await?;
+    let mut sources: HashMap<&str, Vec<Row>> = projects.iter().map(|&p| (p, Vec::new())).collect();
+    for row in rows {
+        let project: &str = row.try_get("project")?;
+        sources
+            .get_mut(project)
+            .context("Unexpected evidence group")?
+            .push(row);
+    }
+    let mut result = Vec::with_capacity(projects.len());
+    for status in coverage {
+        let project: &str = status.try_get("project")?;
+        let messages = sources.remove(project).context("Missing evidence group")?;
+        result.push(project_snapshot(db, project, lens.clone(), &status, messages).await?);
+    }
+    ensure!(sources.is_empty(), "Unmatched project evidence");
+    Ok(result)
+}
+
+async fn project_snapshot(
+    db: &impl GenericClient,
+    project: &str,
+    lens: Lens,
+    coverage: &Row,
+    rows: Vec<Row>,
+) -> Result<Snapshot> {
+    let awaiting_transcript = coverage.try_get::<_, bool>("awaiting")?;
+    let excluded = coverage.try_get::<_, bool>("excluded")?;
     let (mut pending, mut failed) = (0, 0);
     let mut evidence = Vec::new();
     let mut incomplete = HashSet::new();
@@ -715,12 +782,20 @@ pub(crate) async fn snapshot(
     // A parked message may be a replacement whose effective date the
     // background worker has not derived yet. Reveal no words or identities.
     if !evidence.is_empty() {
-        pending += usize::try_from(coverage.try_get::<_, i64>(2)?)?;
-        failed += usize::try_from(coverage.try_get::<_, i64>(3)?)?;
+        pending += usize::try_from(coverage.try_get::<_, i64>("parked_pending")?)?;
+        failed += usize::try_from(coverage.try_get::<_, i64>("parked_failed")?)?;
     }
     let (answers, superseded_keys) =
         if pending + failed == 0 && !awaiting_transcript && !evidence.is_empty() {
-            let endings = crate::graph::endings(db, project, &lens, &evidence).await?;
+            // Only hidden origins and branch ancestry can constrain a
+            // decision beyond the permitted evidence in this snapshot.
+            let endings = if coverage.try_get::<_, bool>("has_hidden")?
+                || crate::graph::has_branch(&evidence)
+            {
+                crate::graph::endings(db, project, &lens, &evidence).await?
+            } else {
+                Default::default()
+            };
             let (mut current, superseded) = resolve_visible(&evidence, &lens, &endings);
             // A filtered follow-up might have changed what the user meant.
             // Keep the earlier evidence available without presenting this turn

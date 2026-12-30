@@ -91,3 +91,29 @@ The nine questions deliberately stress changes in wording. They are too few and 
 Two fresh readers were each given a read-only MCP connection and asked about the database once used to sort donated blankets. The literal reader searched for “blanket.” The other searched for “sorting blanket donations.” Both identified TulipDB, the reason for the first choice and the change to KestrelDB. Neither supplied an unsupported reason for the change. Each made three calls and left the twelve memory tables unchanged. That one assisted handoff shows no call saving. It does not measure spontaneous use in an everyday profile.
 
 To reproduce the comparison, run `python3 -B benchmarks/personal-scale/words.py` from the repository root after starting the lab and building the current binary. The [fixture and labels](words.py) are twelve fictional originals and nine queries, fixed before scoring. Four repetitions alternate method order for 36 calls per method. A cold call includes process launch, MCP initialization, a read, JSON decoding and shutdown. PostgreSQL 18.7 stayed up and its cache could be warm. The script uses a temporary database, makes no model calls and excludes the separate reader trial. [The measured results](words-results.json) include the individual answers, times and input and binary fingerprints.
+
+## One name across thousands of groups
+
+An unassigned conversation has a separate reading group. As that list grows, can a reader still find the correct original by name alone? The earlier implementation queried PostgreSQL separately for each group before checking for a match. The revised reader fetches groups together in one consistent transaction. Each group keeps its own access checks, answers and history. A pending correction in a different group can still make the search incomplete.
+
+We would keep the change only if it recovered the unavailable decision at 6,000 groups, clearly reduced the wait at 4,000 and preserved prior answers, attribution and warnings. [Individual measurements](groups-results.json) show three fresh MCP processes per method and size. Times below are successful medians from launching the process to receiving the full reply, including the handshake.
+
+| Groups | [Earlier reader](https://github.com/gbohus/gregs-memory-2027/commit/02a044642b905fc709606e1148fb8258b10d8624) | Batched reader |
+| ---: | ---: | ---: |
+| 1,000 | 3 of 3 in 1,031 ms | 3 of 3 in 77 ms |
+| 4,000 | 3 of 3 in 3,890 ms | 3 of 3 in 167 ms |
+| 6,000 | 0 of 3, unavailable after about 5 seconds | 3 of 3 in 222 ms |
+
+At 6,000 groups, a missing name and the first page of the directory also returned unavailable on the older reader. Those calls took about five seconds, consistent with the existing tool deadline. The batched reader returned an empty answer and the first 1,024 IDs in order with a continuation. Both readers could reach the target directly with its group ID. These controls had one observation each. In a separate comparison of mixed histories, both versions returned identical results for 8 CLI and 18 MCP reads, including access, date filters, repeated IDs, Unicode, pending updates and a directory spanning multiple batches.
+
+### Reproduce the comparison
+
+Build the earlier and updated debug binaries in separate checkouts with the locked dependencies. Keep the earlier executable available at a separate path. With the current lab running, invoke the [comparison](groups.py) from the updated checkout.
+
+```sh
+python3 -B benchmarks/personal-scale/groups.py /path/to/earlier/gm target/debug/gm
+```
+
+The harness copies both executables privately and alternates their order on the same disposable database for each size. The first and last decisions are captured and processed by the earlier build. SQL copies the template for intermediate groups with distinct group IDs, matching source locations and consistent body and claim values. All groups reuse message ID L3. The target is in the last group. We check the complete answer against the scoped original. The generated groups have no branches, withdrawn messages or long transcripts.
+
+This measures a local read on PostgreSQL 18.7 with shared caches. No model is involved. Batches aim for at most 128 visible sources, counting an empty group as one. A larger project stays together so the reader can still apply every relevant correction. The reader still considers all permitted groups and holds decoded results in memory. Many long conversations, frequent changes and groups with hidden evidence can cost more. Neither the response limit nor the batch target caps total memory.
