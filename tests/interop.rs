@@ -809,6 +809,17 @@ fn task_id_recovers_only_the_current_permitted_handoff_without_recording_work() 
     assert_eq!(changed["review"]["database"], "changed");
     assert_eq!(changed["current"][0]["value"], "BirchDB");
     assert_eq!(changed["current"][0]["citations"][0]["revision"], 2);
+    // The source ID alone now points to the new decision. A new reader must
+    // be able to retrieve the exact earlier text without guessing by date.
+    let planned = &changed["planned_sources"]["database"][0];
+    assert_eq!(planned, &json!({"source_id":"L3","revision":1}));
+    let earlier = client.call(11, "trace_memory", planned.clone())?;
+    assert!(
+        earlier["matches"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("RiverDB")
+    );
     assert_eq!(changed["state"], "paused_for_review");
     assert!(changed["next_step"].is_null());
 

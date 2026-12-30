@@ -2,7 +2,7 @@
 //! receipt records a fact inside the lab, never permission for an external action.
 use crate::{
     extract::extract,
-    model::{Answer, Evidence, Kind, Lens, Message, Role, Snapshot, SourceRef, Status},
+    model::{Answer, Evidence, Kind, Lens, Message, Origin, Role, Snapshot, SourceRef, Status},
     resolve::resolve_visible,
     store::{LabError, Store, snapshot, valid_id},
 };
@@ -50,6 +50,10 @@ pub struct Handoff {
     pub completed: Vec<String>,
     pub remaining: Vec<String>,
     pub review: BTreeMap<String, Review>,
+    /// Exact evidence behind the original plan, only for a changed or
+    /// disputed choice whose entire original basis is still readable.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub planned_sources: BTreeMap<String, BTreeSet<SourceRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_question: Option<String>,
     pub next_step: Option<String>,
@@ -158,6 +162,62 @@ fn sole_choice(e: &Evidence) -> Option<&str> {
     .then_some(claim.key.as_str())
 }
 
+// For technical choices, a confirmed answer already means the active values
+// agree, including aliases such as Postgres and PostgreSQL. Keep every source
+// revision the plan depended on. Only a plain restatement by the same lead
+// may add support without changing the plan.
+fn same_support(a: &Answer, before: &BTreeSet<SourceRef>, s: &Snapshot) -> bool {
+    let mut current = support(a);
+    if current == *before {
+        return true;
+    }
+    if s.excluded
+        || !CHOICES.contains(&a.key.as_str())
+        || before.is_empty()
+        || !before.is_subset(&current)
+        || a.citations.iter().any(|c| c.kind == Kind::Correction)
+    {
+        return false;
+    }
+    let mut authority = None;
+    for e in &s.evidence {
+        let source = SourceRef {
+            source_id: e.message.source_id.clone(),
+            revision: e.message.revision,
+        };
+        if !current.remove(&source) {
+            continue;
+        }
+        let origin = &e.origin;
+        // Only the built-in fictional dialogue identifies leads by name.
+        if (origin.account_id.is_none() || origin.actor_id.is_none())
+            && *origin != Origin::local(&e.message.project, &e.message.source_id)
+        {
+            return false;
+        }
+        let lead = (
+            &e.message.speaker,
+            &origin.app,
+            &origin.account_id,
+            &origin.actor_id,
+            &origin.workspace_id,
+            &origin.project_id,
+        );
+        if e.message.role != Role::Lead || authority.is_some_and(|prior| prior != lead) {
+            return false;
+        }
+        authority = Some(lead);
+        if !before.contains(&source)
+            && (source.revision != 1
+                || sole_choice(e) != Some(a.key.as_str())
+                || e.claims[0].kind != Kind::Decision)
+        {
+            return false;
+        }
+    }
+    current.is_empty()
+}
+
 // A ready task can continue through a simple unrelated technology choice.
 // Project-wide recall stays withheld. A pending edit could remove an earlier
 // dependency even if the new words concern something else, so never guess.
@@ -187,7 +247,7 @@ async fn independent_answers(
     if ready.len() != dependencies.len()
         || ready.iter().any(|a| {
             !matches!(&dependencies[&a.key], Basis::Confirmed(before)
-            if a.status == Status::Confirmed && &support(a) == before)
+            if a.status == Status::Confirmed && same_support(a, before, s))
         })
     {
         return Ok(vec![]);
@@ -271,7 +331,7 @@ fn check(answer: Option<&Answer>, basis: &Basis, s: &Snapshot, full: bool) -> Re
         Basis::Confirmed(before) => match answer {
             Some(a) if a.status == Status::Conflict => Review::Disputed,
             Some(a) if a.status == Status::Confirmed => {
-                if support(a) == *before {
+                if same_support(a, before, s) {
                     Review::Unchanged
                 } else {
                     Review::Changed
@@ -382,30 +442,41 @@ impl Store {
             dependencies.insert(key.clone(), basis);
         }
         let excluded = excluded_prompts(&tx, &snap).await?;
-        if tx
+        let inserted = tx
             .execute(
                 "INSERT INTO gm.tasks(project,task_id,steps,dependencies,excluded_prompts) VALUES($1,$2,$3,$4,$5)
              ON CONFLICT DO NOTHING",
                 &[&project, &task, &steps, &Json(&dependencies), &excluded],
             )
-            .await?
-            == 0
-        {
-            let same: bool = tx
+            .await?;
+        let view = read_task(&tx, project, task, &snap).await?;
+        if inserted == 0 {
+            let row = tx
                 .query_one(
-                    "SELECT steps=$3 AND dependencies=$4 AND excluded_prompts=$5 FROM gm.tasks
+                    "SELECT steps=$3 AND excluded_prompts=$4, dependencies FROM gm.tasks
                   WHERE project=$1 AND task_id=$2",
-                    &[&project, &task, &steps, &Json(&dependencies), &excluded],
+                    &[&project, &task, &steps, &excluded],
                 )
-                .await?
-                .get(0);
+                .await?;
+            let Json(original): Json<BTreeMap<String, Basis>> = row.try_get(1)?;
+            let same = row.try_get::<_, bool>(0)?
+                && original.len() == dependencies.len()
+                && dependencies
+                    .iter()
+                    .all(|(key, basis)| match original.get(key) {
+                        Some(Basis::Confirmed(_)) => {
+                            matches!(basis, Basis::Confirmed(_))
+                                && view.review[key] == Review::Unchanged
+                        }
+                        Some(old) => old == basis,
+                        None => false,
+                    });
             if !same {
                 return Err(
                     LabError::Conflict("Task ID already used for a different plan.").into(),
                 );
             }
         }
-        let view = read_task(&tx, project, task, &snap).await?;
         tx.commit().await?;
         Ok(view)
     }
@@ -635,6 +706,33 @@ async fn read_task(
             )
         })
         .collect();
+    let mut planned_sources = BTreeMap::new();
+    if s.pending == 0
+        && review
+            .values()
+            .any(|v| matches!(v, Review::Changed | Review::Disputed))
+    {
+        // Historical versions share origin visibility. A revised original
+        // can be traced by its exact earlier revision. Never expose even the
+        // ID of a dormant or inaccessible source through a task.
+        let visible: BTreeMap<_, _> = s
+            .evidence
+            .iter()
+            .map(|e| (e.message.source_id.as_str(), e.message.revision))
+            .collect();
+        for (key, basis) in &dependencies {
+            if matches!(review[key], Review::Changed | Review::Disputed)
+                && let Basis::Confirmed(sources) = basis
+                && sources.iter().all(|source| {
+                    visible
+                        .get(source.source_id.as_str())
+                        .is_some_and(|latest| *latest >= source.revision)
+                })
+            {
+                planned_sources.insert(key.clone(), sources.clone());
+            }
+        }
+    }
     let state = if remaining.is_empty() {
         TaskState::Complete
     } else if review.values().all(|v| *v == Review::Unchanged) {
@@ -659,6 +757,7 @@ async fn read_task(
         completed,
         remaining,
         decision_question: decision_question(state, &review),
+        planned_sources,
         review,
         next_step,
         current,

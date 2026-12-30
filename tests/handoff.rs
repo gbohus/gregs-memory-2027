@@ -39,6 +39,33 @@ fn steps() -> Vec<String> {
 
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
+async fn corroboration_keeps_progress_without_replacing_the_planned_source() -> Result<()> {
+    let p = "corroboration";
+    let db = setup(p).await?;
+    let keys = ["language".into()];
+    let original = db.plan(p, "build", &keys, &steps()).await?;
+    db.complete(p, "build", "inventory").await?;
+    db.capture(say(p, "C", 4, "We chose RUST.")).await?;
+    db.drain().await?;
+    let resumed = db.resume(p, "build").await?;
+    assert_eq!(resumed.current[0].citations.len(), 2);
+    assert_eq!(resumed.next_step.as_deref(), Some("prepare"));
+    let retry = db.plan(p, "build", &keys, &steps()).await?;
+    assert_eq!(retry.planned_at, original.planned_at);
+    assert_eq!(retry.completed, ["inventory"]);
+
+    // A retry must not turn a later restatement into the source of the plan.
+    db.revoke(p, "B").await?;
+    let changed = db.resume(p, "build").await?;
+    assert_eq!(changed.review["language"], Review::Changed);
+    assert!(changed.planned_sources.is_empty());
+    assert!(changed.next_step.is_none());
+    assert!(db.plan(p, "build", &keys, &steps()).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
 async fn only_dependent_plans_pause_and_old_values_stay_hidden() -> Result<()> {
     let p = "tent";
     let db = setup(p).await?;

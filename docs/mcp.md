@@ -54,6 +54,10 @@ Twenty initialized MCP clients tried to store the same fictional message togethe
 
 ## Use one memory across projects
 
+If you know only a display name, call `recall` with `{"query":"Atlas"}` and omit `project`. A message in another project can mention Atlas. Check the original's `origin.project` and `origin.conversation_id` before choosing a group. For a narrower read, copy the matching snapshot's top-level `project` field exactly. In the fictional example below that ID is `sim-atlas`. Supplying the display name `Atlas` as a filter can return an empty result.
+
+For a conversation without a project, the snapshot still has a group ID. Both `origin.project` and `origin.project_id` are null. Use the group ID to revisit that conversation and keep the decision within its stated scope.
+
 | Request | What a reader receives |
 | --- | --- |
 | `recall` with `{}` | Available personal work grouped by project or by conversation when there is no project. Each decision keeps its original scope. |
@@ -73,9 +77,13 @@ A dormant source is historical context. An ordinary lookup omits it. Only an exp
 
 ### How to report task progress
 
+For a changed or disputed choice, `resume_task` may return `planned_sources` keyed by the dependency. Each reference records the exact `source_id` and `revision` used when planning. Use those fields in `trace_memory` with the same project to check what the plan relied on. Compare that evidence with `current`. A missing reference cannot establish an earlier value. The service withholds the entire group of references for a dependency when any source in it is no longer visible in ordinary recall. The optional history is also omitted if it would exceed the response limit.
+
+Another plain confirmation of the same technology from the same verified lead can leave a plan ready while all original sources remain active. Repeating the plan then keeps the existing receipts. A genuine change still calls for a review of the plan. A clear user decision needs no second confirmation.
+
 A `ready` task has a next step. A `processing` task needs a later check. A task `paused_for_review` needs a clear explanation from the `review` entries and available citations. A `complete` task has no remaining work. If the task ID is ambiguous, narrow the project first. For instance, inventory can be complete while schema preparation waits for review because the team changed databases. A missing next step alone cannot tell these cases apart.
 
-When two accounts disagree, check the originals and their scope. Continue independent work while holding the step that depends on the disputed choice. If the evidence cannot settle it, use the targeted `decision_question` from `resume_task` when present. For example, “Which database should this project use?” A clear user decision settles it once. Never submit the answer as an assistant decision through `write_memory`.
+Before acting on a decision, use `recall` to check relevant newer originals for a correction the limited parser may have missed. If a search showed only a subset, read the matching group without the search term. Compare scope, speaker, authority and dates. Continue independent work while holding the step that depends on a disputed choice. If the evidence cannot settle it, use the targeted `decision_question` from `resume_task` when present. Apply a clear user decision within its scope without asking again. Never submit the answer as an assistant decision through `write_memory`.
 
 ### Large results and restricted readers
 
