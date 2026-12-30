@@ -24,7 +24,10 @@ const INSTRUCTIONS: &str = concat!(
     "multiple tasks or questions about what needs attention, start with review_work. ",
     "Then use resume_task for the matching project and task ID to verify current evidence. ",
     "When returning structured task status, copy the dependency labels from review verbatim. ",
-    "Use state to distinguish work that is ready, processing, paused for review or complete. ",
+    "Use state to distinguish ready, processing, paused_for_review, complete and superseded. ",
+    "review_work omits superseded tasks. Never use their old next_step. If relevant, call ",
+    "resume_task in the same project with superseded_by as the exact successor task ID. ",
+    "On the successor, supersedes identifies the previous task ID. ",
     "For paused_for_review, name the affected dependency and explain what must be rechecked. ",
     "Before relying on a decision, check relevant newer originals for corrections the ",
     "limited parser may have missed. Resolve disputes using scope, authority and dates. ",
@@ -220,10 +223,14 @@ fn tools(bound: bool, writable: bool) -> Value {
             "Use the latest state in the fictional timeline, independent of the computer's date. ",
             "planned_at is a lab receipt time, separate from dates in the story. ",
             "Use review[dependency] for the exact status. Keep the explanation separate. ",
-            "Skip completed steps. Only a ready task has a next_step. When paused_for_review, ",
-            "explain the hold using review and current citations. For a changed or disputed choice, ",
-            "planned_sources may identify the earlier basis. Use trace_memory with its exact ",
-            "source_id and revision in this project. An absent reference proves nothing. ",
+            "Skip completed steps. Only a ready task has a next_step. ",
+            "For state superseded, keep the old receipts as history and ignore any earlier next_step. ",
+            "If relevant, call resume_task in the same project with the exact superseded_by string ",
+            "as task_id. The successor's supersedes string identifies its predecessor task ID. ",
+            "When paused_for_review, explain the hold using review and current citations. ",
+            "For a changed or disputed choice, planned_sources may identify the earlier basis. ",
+            "Use trace_memory with its exact source_id and revision in this project. ",
+            "An absent reference proves nothing. ",
             "Before relying on a decision, check newer originals with recall for missed corrections. ",
             "This tool cannot perform or record work. A receipt proves only a local record."
         )),
@@ -232,14 +239,15 @@ fn tools(bound: bool, writable: bool) -> Value {
             "type":"object", "additionalProperties":false,
             "required":["task_id"],
             "properties":{"task_id":{"type":"string","minLength":1,"maxLength":96,
-                "pattern":"^[a-zA-Z0-9._-]+$","description":"Exact task ID supplied by the user or found by review_work."}}
+                "pattern":"^[a-zA-Z0-9._-]+$","description":"Exact task ID from the user, review_work or a task link in the same project."}}
         }
     },{
         "name":"review_work",
         "description":concat!(
             "Find what needs attention or identify unfinished work without a task ID. ",
             "Lists up to 20 unfinished tasks in the fictional timeline with progress counts, ",
-            "state, dependency review and next_step. Follow next_cursor to check remaining tasks. ",
+            "state, dependency review and next_step. Excludes superseded tasks. ",
+            "Follow next_cursor to check remaining tasks. ",
             "Keep identical task IDs in different projects separate. Never guess which one applies. ",
             "Use resume_task in the matching project for current details and sources. ",
             "This list cannot authorize, perform or record work."
@@ -831,6 +839,8 @@ mod tests {
                     state: crate::handoff::TaskState::Ready,
                     project: format!("{i:096}"),
                     task_id: "T".into(),
+                    supersedes: None,
+                    superseded_by: None,
                     planned_at: chrono::DateTime::UNIX_EPOCH,
                     completed: vec![],
                     remaining: vec!["must-not-appear".into()],

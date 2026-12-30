@@ -68,7 +68,7 @@ For a conversation without a project, the snapshot still has a group ID. Both `o
 | `recall` with `{"project":"sim-atlas"}` | One group. Use the exact ID from the result. Historical questions can also specify `as_of` for when a fact applied and `known_by` for when the system learned it. |
 | `trace_memory` with `{"query":"FernDB"}` | Revisit an old topic or recover a dormant original. Compare its wording with the current answers. Follow `superseded_by` toward a later decision or `supersedes` to an earlier one. |
 | `trace_memory` with `{"project":"orchard","source_id":"D04"}` | Find permitted revisions of the matching source in one project, even if ordinary recall omits them. |
-| `review_work` with `{}` | Find up to 20 unfinished tasks without an ID. For another page pass `next_cursor` as `cursor` and keep the project filter unchanged. Check the task in its own project before relying on its state. |
+| `review_work` with `{}` | Find up to 20 unfinished tasks without an ID. Superseded tasks are omitted. For another page pass `next_cursor` as `cursor` and keep the project filter unchanged. Check the task in its own project before relying on its state. |
 | `resume_task` with `{"task_id":"T17"}` | A unique match includes completed steps, dependency review and the next step if clear. Duplicate task IDs return candidate projects and no next step. Retry with the intended `project`. |
 
 ### When an old topic returns
@@ -86,6 +86,18 @@ Another plain confirmation of the same technology from the same verified lead ca
 A `ready` task has a next step. A `processing` task needs a later check. A task `paused_for_review` needs a clear explanation from the `review` entries and available citations. A `complete` task has no remaining work. If the task ID is ambiguous, narrow the project first. For instance, inventory can be complete while schema preparation waits for review because the team changed databases. A missing next step alone cannot tell these cases apart.
 
 Before acting on a decision, use `recall` to check relevant newer originals for a correction the limited parser may have missed. If a search showed only a subset, read the matching group without the search term. Compare scope, speaker, authority and dates. Continue independent work while holding the step that depends on a disputed choice. If the evidence cannot settle it, use the targeted `decision_question` from `resume_task` when present. Apply a clear user decision within its scope without asking again. Never submit the answer as an assistant decision through `write_memory`.
+
+### Follow a replacement plan
+
+Suppose `T17` in `sim-atlas` finished `inventory` before a confirmed database change paused `prepare-schema`. The fictional lab operator can review the original and current sources, then declare a replacement with `gm plan --supersedes OLD`. Use a new task ID in the same project, the same dependency keys and exactly the remaining steps in their original order. The changed choice must be confirmed and the earlier evidence must still be visible. MCP cannot replace a plan.
+
+```sh
+./scripts/lab gm plan --project sim-atlas --task T18 --supersedes T17 --depends database --steps prepare-schema
+```
+
+Calling `resume_task` on `T17` now returns `state: "superseded"`, `superseded_by: "T18"` and a null `next_step`. The `inventory` receipt stays on `T17`. Never repeat it or use a next step cached from that task. If the work is still relevant, call `resume_task` with `{"project":"sim-atlas","task_id":"T18"}`. Omit `project` on a connection already bound to that project. Check the successor’s own state before continuing.
+
+In `resume_task`, `superseded_by` and `supersedes` are exact task ID strings. The latter points back from `T18` to `T17`. To understand the decision behind the change, follow a `planned_sources` reference with `trace_memory`. Its `superseded_by` and `supersedes` links connect claims by source ID and revision.
 
 ### Large results and restricted readers
 

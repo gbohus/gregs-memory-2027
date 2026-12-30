@@ -46,6 +46,8 @@ If two accounts disagree, check their sources and continue independent work. Hol
 
 When a decision changes, `resume_task` can show exactly which earlier source and revision the plan used in `planned_sources`. Use `trace_memory` on that reference to check the original wording. If any original behind the choice is unavailable in ordinary recall, the service leaves out that set of references. A plain repeat of the same technology choice from the same identified lead can leave work ready. Switching databases still holds the affected plan for review and preserves completed steps.
 
+A reviewed replacement can name the plan it supersedes. The operator uses a new task ID in the same project, keeps the dependencies and lists only the remaining steps in order. The old task points forward, retains its receipts and leaves the active work list. A new task without that link stays independent. See [Follow a replacement plan](docs/mcp.md#follow-a-replacement-plan) for an example.
+
 ## Forget, revisit and restore
 
 **Never delete an accepted memory.** Forget removes the source from ordinary recall and from the decisions that can authorize a next step. For a simulated conversation all prompts in one turn and its final reply move together. In the optional viewer, choose **Search history** to revisit a topic, then **Inspect to restore** to work in the correct project.

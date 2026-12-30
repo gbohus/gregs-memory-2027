@@ -162,6 +162,57 @@ async fn only_dependent_plans_pause_and_old_values_stay_hidden() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn replacing_a_paused_plan_leaves_one_copy_of_the_remaining_work() -> Result<()> {
+    use greg_memory::handoff::TaskState;
+    let p = "replacement";
+    let db = setup(p).await?;
+    let keys = ["database".into()];
+    let rest = ["prepare".into()];
+    db.plan(p, "old", &keys, &steps()).await?;
+    db.complete(p, "old", "inventory").await?;
+    db.capture(say(p, "C", 4, "We changed the database to BirchDB."))
+        .await?;
+    db.drain().await?;
+
+    // Neither a repeated step nor a hidden original qualifies for replacement.
+    assert!(
+        db.plan_with_predecessor(p, "new", &keys, &steps(), Some("old"))
+            .await
+            .is_err()
+    );
+    db.forget(p, "A").await?;
+    assert!(
+        db.plan_with_predecessor(p, "new", &keys, &rest, Some("old"))
+            .await
+            .is_err()
+    );
+    db.restore(p, "A").await?;
+    let new = db
+        .plan_with_predecessor(p, "new", &keys, &rest, Some("old"))
+        .await?;
+    assert_eq!(new.supersedes.as_deref(), Some("old"));
+    assert!(new.completed.is_empty());
+    let reader = Store::connect().await?;
+    let open = reader.review_work(Some(p), None).await?;
+    assert_eq!(open.tasks.len(), 1);
+    assert_eq!(open.tasks[0].task_id, "new");
+    assert!(db.complete(p, "new", "prepare").await?);
+    assert!(reader.review_work(Some(p), None).await?.tasks.is_empty());
+
+    // Losing access later must never reactivate the old plan.
+    db.revoke(p, "C").await?;
+    let old = reader.resume(p, "old").await?;
+    assert_eq!(old.state, TaskState::Superseded);
+    assert_eq!(old.superseded_by.as_deref(), Some("new"));
+    assert_eq!(old.completed, ["inventory"]);
+    assert!(old.next_step.is_none() && old.decision_question.is_none());
+    assert!(db.complete(p, "old", "prepare").await.is_err());
+    assert!(reader.review_work(Some(p), None).await?.tasks.is_empty());
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires scripts/lab test"]
 async fn twenty_agents_can_record_each_step_only_once() -> Result<()> {

@@ -143,6 +143,9 @@ enum Command {
         depends: Vec<String>,
         #[arg(long, value_delimiter = ',', required = true)]
         steps: Vec<String>,
+        /// Replace a reviewed plan in this project, keeping only its unfinished steps.
+        #[arg(long)]
+        supersedes: Option<String>,
     },
     /// Inspect completed steps and recheck the evidence before continuing.
     Resume {
@@ -292,7 +295,11 @@ async fn main() -> Result<()> {
             task,
             depends,
             steps,
-        } => json!(db.plan(&project, &task, &depends, &steps).await?),
+            supersedes,
+        } => json!(
+            db.plan_with_predecessor(&project, &task, &depends, &steps, supersedes.as_deref())
+                .await?
+        ),
         Command::Resume { project, task } => match project {
             Some(id) => json!(db.resume(&id, &task).await?),
             None => match db.resume_all(&task).await?.as_slice() {

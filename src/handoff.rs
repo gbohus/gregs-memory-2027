@@ -38,6 +38,7 @@ pub enum TaskState {
     Ready,
     Processing,
     PausedForReview,
+    Superseded,
     Complete,
 }
 
@@ -47,6 +48,10 @@ pub struct Handoff {
     pub project: String,
     pub task_id: String,
     pub planned_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
     pub completed: Vec<String>,
     pub remaining: Vec<String>,
     pub review: BTreeMap<String, Review>,
@@ -372,7 +377,45 @@ fn decision_question(state: TaskState, review: &BTreeMap<String, Review>) -> Opt
     Some(question.into())
 }
 
+// A replacement can only cover the work left in a plan whose changed
+// evidence is still visible. Receipts stay on the task that earned them.
+fn can_replace(old: &Handoff, dependencies: &BTreeMap<String, Basis>, steps: &[String]) -> bool {
+    old.state == TaskState::PausedForReview
+        && old.remaining == steps
+        && old.review.keys().eq(dependencies.keys())
+        && old.review.values().any(|r| *r == Review::Changed)
+        && old.review.iter().all(|(key, review)| match review {
+            Review::Unchanged => true,
+            Review::Changed => {
+                old.planned_sources.contains_key(key)
+                    && matches!(dependencies[key], Basis::Confirmed(_))
+            }
+            _ => false,
+        })
+}
+
 impl Store {
+    // Acquire in stable order before taking a repeatable-read snapshot.
+    // Waiting on a task row inside that snapshot could miss a newly committed
+    // step in another table. Each operation owns a fresh connection and
+    // closing it releases these session locks, including on early returns.
+    async fn task_writer(
+        &self,
+        project: &str,
+        task: &str,
+        prior: Option<&str>,
+    ) -> Result<tokio_postgres::Client> {
+        let db = self.client().await?;
+        for id in prior.into_iter().chain([task]).collect::<BTreeSet<_>>() {
+            db.query_one(
+                "SELECT pg_advisory_lock(hashtext($1),hashtext($2))",
+                &[&project, &id],
+            )
+            .await?;
+        }
+        Ok(db)
+    }
+
     /// Record the scope and source versions behind an ordered list of fictional steps.
     pub async fn plan(
         &self,
@@ -381,8 +424,26 @@ impl Store {
         keys: &[String],
         steps: &[String],
     ) -> Result<Handoff> {
+        self.plan_with_predecessor(project, task, keys, steps, None)
+            .await
+    }
+
+    pub async fn plan_with_predecessor(
+        &self,
+        project: &str,
+        task: &str,
+        keys: &[String],
+        steps: &[String],
+        supersedes: Option<&str>,
+    ) -> Result<Handoff> {
         valid_id(project)?;
         valid_id(task)?;
+        if let Some(old) = supersedes {
+            valid_id(old)?;
+            if old == task {
+                return Err(LabError::Invalid("Give the replacement a new task ID.").into());
+            }
+        }
         for token in keys.iter().chain(steps) {
             valid_id(token)?;
         }
@@ -398,7 +459,7 @@ impl Store {
             )
             .into());
         }
-        let mut db = self.client().await?;
+        let mut db = self.task_writer(project, task, supersedes).await?;
         let tx = db
             .build_transaction()
             .isolation_level(IsolationLevel::RepeatableRead)
@@ -430,12 +491,22 @@ impl Store {
             };
             dependencies.insert(key.clone(), basis);
         }
+        if let Some(old) = supersedes {
+            let previous = read_task(&tx, project, old, &snap).await?;
+            if previous.superseded_by.as_deref() != Some(task)
+                && !can_replace(&previous, &dependencies, steps)
+            {
+                return Err(LabError::Conflict(
+                    "Replace only a paused plan with a visible, settled change. Keep its dependencies and remaining steps in order.",
+                ).into());
+            }
+        }
         let excluded = excluded_prompts(&tx, &snap).await?;
         let inserted = tx
             .execute(
-                "INSERT INTO gm.tasks(project,task_id,steps,dependencies,excluded_prompts) VALUES($1,$2,$3,$4,$5)
-             ON CONFLICT DO NOTHING",
-                &[&project, &task, &steps, &Json(&dependencies), &excluded],
+                "INSERT INTO gm.tasks(project,task_id,steps,dependencies,excluded_prompts,supersedes)
+                 VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project,task_id) DO NOTHING",
+                &[&project, &task, &steps, &Json(&dependencies), &excluded, &supersedes],
             )
             .await?;
         let view = read_task(&tx, project, task, &snap).await?;
@@ -449,6 +520,7 @@ impl Store {
                 .await?;
             let Json(original): Json<BTreeMap<String, Basis>> = row.try_get(1)?;
             let same = row.try_get::<_, bool>(0)?
+                && view.supersedes.as_deref() == supersedes
                 && original.len() == dependencies.len()
                 && dependencies
                     .iter()
@@ -505,6 +577,8 @@ impl Store {
                 "SELECT t.project,t.task_id FROM gm.tasks t
                  WHERE ($1::text IS NULL OR t.project=$1)
                    AND (t.project,t.task_id)>($2,$3)
+                   AND NOT EXISTS (SELECT FROM gm.tasks newer
+                       WHERE (newer.project,newer.supersedes)=(t.project,t.task_id))
                    AND cardinality(t.steps) > (
                        SELECT count(*) FROM gm.completed_steps c
                        WHERE (c.project,c.task_id)=(t.project,t.task_id) AND c.step=ANY(t.steps))
@@ -593,7 +667,7 @@ impl Store {
         valid_id(project)?;
         valid_id(task)?;
         valid_id(step)?;
-        let mut db = self.client().await?;
+        let mut db = self.task_writer(project, task, None).await?;
         // The visibility check, pending rows and decision must share one
         // snapshot even if a worker finishes between the queries.
         let tx = db
@@ -601,12 +675,6 @@ impl Store {
             .isolation_level(IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        tx.query_opt(
-            "SELECT task_id FROM gm.tasks WHERE project=$1 AND task_id=$2 FOR UPDATE",
-            &[&project, &task],
-        )
-        .await?
-        .ok_or(LabError::NoTask)?;
         let snap = snapshot(&tx, project, Lens::default()).await?;
         let view = read_task(&tx, project, task, &snap).await?;
         if view.completed.iter().any(|s| s == step) {
@@ -624,23 +692,7 @@ impl Store {
                       VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
                 &[&project, &task, &step],
             )
-            .await;
-        let saved = match saved {
-            Err(e)
-                if e.code()
-                    == Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) =>
-            {
-                // A concurrent identical receipt committed after our snapshot.
-                // Verify the exact receipt before treating this as a retry.
-                tx.rollback().await?;
-                if db.query_opt("SELECT FROM gm.completed_steps WHERE project=$1 AND task_id=$2 AND step=$3",
-                    &[&project,&task,&step]).await?.is_some() {
-                    return Ok(false);
-                }
-                return Err(e.into());
-            }
-            result => result?,
-        };
+            .await?;
         tx.commit().await?;
         Ok(saved == 1)
     }
@@ -656,7 +708,8 @@ async fn read_task(
         .query_opt(
             "SELECT steps,dependencies,planned_at,ARRAY(
                  SELECT step FROM gm.completed_steps WHERE project=$1 AND task_id=$2),
-                 excluded_prompts
+                 excluded_prompts, supersedes,
+                 (SELECT task_id FROM gm.tasks WHERE project=$1 AND supersedes=$2)
              FROM gm.tasks WHERE project=$1 AND task_id=$2",
             &[&project, &task],
         )
@@ -722,7 +775,10 @@ async fn read_task(
             }
         }
     }
-    let state = if remaining.is_empty() {
+    let superseded_by: Option<String> = row.try_get(6)?;
+    let state = if superseded_by.is_some() {
+        TaskState::Superseded
+    } else if remaining.is_empty() {
         TaskState::Complete
     } else if review.values().all(|v| *v == Review::Unchanged) {
         TaskState::Ready
@@ -743,6 +799,8 @@ async fn read_task(
         project: project.into(),
         task_id: task.into(),
         planned_at: row.try_get(2)?,
+        supersedes: row.try_get(5)?,
+        superseded_by,
         completed,
         remaining,
         decision_question: decision_question(state, &review),
