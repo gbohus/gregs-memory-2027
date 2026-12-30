@@ -88,6 +88,9 @@ With the lab running, use `python3 -B scripts/rehearse.py`. It creates two dispo
 | Restore into a second database | Inventory is complete and the transcript is still incomplete. |
 | The full transcript arrives twice | One new source waits for processing. |
 | A worker drains the queue | Riley switched to JuniperDB. Recheck the plan before preparing the schema. The forgotten turn stays out of ordinary answers. |
+| The operator reviews the change and replaces T17 | The reader follows T17 to T18. Only schema preparation remains. Retrying completion leaves one local receipt. |
+
+See the [replacement walkthrough](docs/mcp.md#follow-a-replacement-plan) for what the operator and MCP reader each do.
 
 ## Recover changes from native Codex conversations
 

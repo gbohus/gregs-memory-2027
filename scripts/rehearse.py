@@ -57,32 +57,34 @@ def stored_turn(database, forgotten):
     return [row[3] for row in items]
 
 
-def check_task(database, review, choice=None, hidden=()):
-    """Start a new scripted MCP reader for each check. No AI client is required."""
+def read(database, *calls, project=None, hidden=()):
+    """Start a fresh read-only MCP process. Omit project for all permitted work."""
     frames = (
         record(jsonrpc="2.0", id=1, method="initialize", params={
             "protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": {"name": "rehearsal", "version": "1"}})
         + record(jsonrpc="2.0", method="notifications/initialized")
-        + record(jsonrpc="2.0", id=2, method="tools/call",
-                 params={"name": "resume_task", "arguments": {"task_id": "T17"}})
     )
-    selectors = [{"query": "Cedar"}] + [{"source_id": s} for s in hidden] if hidden else []
-    for index, selector in enumerate(selectors, start=3):
+    for index, (tool, arguments) in enumerate(calls, start=2):
         frames += record(jsonrpc="2.0", id=index, method="tools/call",
-                         params={"name": "recall", "arguments": selector})
-    raw = invoke(database, "mcp", "--project", PROJECT, payload=frames)
-    init, response, *reads = map(json.loads, raw.splitlines())
+                         params={"name": tool, "arguments": arguments})
+    scope = ("--project", project) if project else ()
+    raw = invoke(database, "mcp", *scope, payload=frames)
+    replies = list(map(json.loads, raw.splitlines()))
+    require([r["id"] for r in replies] == list(range(1, len(calls) + 2))
+            and all("result" in r and not r["result"].get("isError") for r in replies),
+            "Incomplete or failed MCP exchange.")
     if hidden:
-        require(len(reads) == len(selectors)
-                and all(not r["result"]["isError"] and
-                        json.loads(r["result"]["content"][0]["text"])["evidence"] == []
-                        for r in reads)
-                and b"Cedar" not in raw and all(source.encode() not in raw for source in hidden),
+        require(b"Cedar" not in raw and all(source.encode() not in raw for source in hidden),
                 "Forgotten dialogue returned through search, citation lookup or handoff.")
-    require(init["id"] == 1 and response["id"] == 2 and not response["result"]["isError"],
-            "The fresh reader could not load T17.")
-    task = json.loads(response["result"]["content"][0]["text"])
+    return [json.loads(r["result"]["content"][0]["text"]) for r in replies[1:]]
+
+
+def check_task(database, review, choice=None, hidden=()):
+    selectors = [{"query": "Cedar"}] + [{"source_id": s} for s in hidden] if hidden else []
+    task, *reads = read(database, ("resume_task", {"task_id": "T17"}),
+                        *(("recall", s) for s in selectors), project=PROJECT, hidden=hidden)
+    require(all(r["evidence"] == [] for r in reads), "Forgotten evidence returned.")
     require(task["project"] == PROJECT and task["task_id"] == "T17"
             and task["completed"] == ["inventory"] and task["remaining"] == ["prepare-schema"],
             "Completed work or project scope changed.")
@@ -102,6 +104,43 @@ def check_task(database, review, choice=None, hidden=()):
                     "The change and receipt dates were confused.")
     print(f"T17   {review:<11} {choice or 'unsettled':<12} inventory complete, "
           f"{expected_step or 'hold schema work'}")
+    return task
+
+
+def follow_replacement(database, paused, evidence):
+    """The fictional operator reviews the exact two originals before changing the plan."""
+    originals = {(e["source_id"], e["revision"]): e for e in evidence}
+    planned, = paused["planned_sources"]["database"]
+    current, = paused["current"][0]["citations"]
+    for ref, name in [(planned, "FernDB"), (current, "JuniperDB")]:
+        source = originals[ref["source_id"], ref["revision"]]
+        require(source["speaker"] == "Riley" and source["role"] == "lead" and name in source["text"],
+                "The cited originals do not support this replacement.")
+    successor = ("--project", PROJECT, "--task", "T18")
+    gm(database, "plan", *successor, "--supersedes", "T17", "--depends", "database",
+       "--steps", "prepare-schema")
+
+    # The reader starts with only the old ID and follows the returned link.
+    old, work = read(database, ("resume_task", {"task_id": "T17"}), ("review_work", {}))
+    require(old["state"] == "superseded" and old["next_step"] is None
+            and old["completed"] == ["inventory"] and old["superseded_by"] == "T18",
+            "The original handoff lost progress or still offers work.")
+    target = {"project": old["project"], "task_id": old["superseded_by"]}
+    require([(t["project"], t["task_id"]) for t in work["tasks"]] == [(PROJECT, "T18")]
+            and not work.get("next_cursor"), "Unfinished work did not lead to T18 alone.")
+    new, = read(database, ("resume_task", target))
+    require(new["project"] == PROJECT and new["task_id"] == "T18" and new["supersedes"] == "T17"
+            and new["state"] == "ready" and new["next_step"] == "prepare-schema"
+            and new["current"] == paused["current"], "Successor lost the reviewed change.")
+    print("T17   superseded  inventory stays complete. T18 offers prepare-schema using JuniperDB.")
+
+    receipts = [gm(database, "complete", *successor, "--step", new["next_step"])["recorded"]
+                for _ in range(2)]
+    done, remaining = read(database, ("resume_task", target), ("review_work", {}))
+    require(receipts == [True, False] and done["state"] == "complete"
+            and done["completed"] == ["prepare-schema"] and not remaining["tasks"],
+            "Unexpected completion or retry.")
+    print("T18   complete    one local receipt after retry. No unfinished work.")
 
 
 def verify_preservation(database):
@@ -190,7 +229,7 @@ def run(first, restored):
     require(gm(restored, "worker", "--drain")["processed"] == 1, "Expected one recovered source.")
     require(stored_turn(restored, forgotten=True) == saved,
             "Restore or replay modified a forgotten original.")
-    check_task(restored, "changed", "JuniperDB", hidden=sources.values())
+    paused = check_task(restored, "changed", "JuniperDB", hidden=sources.values())
     recall = gm(restored, "recall", "--project", PROJECT)
     require(gm(restored, "recall")["projects"] == [recall] and
             "Cedar" not in json.dumps(recall) and len(recall["evidence"]) == 2,
@@ -201,6 +240,7 @@ def run(first, restored):
                     for a in historical["answers"]), "Historical recall exposed hidden evidence.")
     require(not gm(restored, "complete", *TASK, "--step", "inventory")["recorded"],
             "Completed work was repeated.")
+    follow_replacement(restored, paused, recall["evidence"])
     verify_preservation(restored)
 
 

@@ -94,13 +94,16 @@ Before acting on a decision, use `recall` to check relevant newer originals for 
 
 ### Follow a replacement plan
 
-Suppose `T17` in `sim-atlas` finished `inventory` before a confirmed database change paused `prepare-schema`. The fictional lab operator can review the original and current sources, then declare a replacement with `gm plan --supersedes OLD`. Use a new task ID in the same project, the same dependency keys and exactly the remaining steps in their original order. The changed choice must be confirmed and the earlier evidence must still be visible. MCP cannot replace a plan.
+From the checkout root, with the [local prerequisites](../README.md#run-a-handoff-from-a-terminal) installed, run the complete fictional handoff. The script builds the local binary and creates its own `sim-atlas` example in two disposable databases. You can skip the earlier Atlas demo and MCP configuration.
 
 ```sh
-./scripts/lab gm plan --project sim-atlas --task T18 --supersedes T17 --depends database --steps prepare-schema
+./scripts/lab start
+python3 -B scripts/rehearse.py
 ```
 
-Calling `resume_task` on `T17` now returns `state: "superseded"`, `superseded_by: "T18"` and a null `next_step`. The `inventory` receipt stays on `T17`. Never repeat it or use a next step cached from that task. If the work is still relevant, call `resume_task` with `{"project":"sim-atlas","task_id":"T18"}`. Omit `project` on a connection already bound to that project. Check the successor’s own state before continuing.
+1. **Review the change.** T17 finishes `inventory`. An interruption pauses `prepare-schema`. After restore and replay, Riley’s switch from FernDB to JuniperDB keeps that step on hold. The scripted operator checks the exact original and replacement messages, then uses `gm plan --supersedes T17` to create T18 in the same project with the same dependencies and only the remaining steps, in order.
+2. **Follow the handoff.** A fresh read-only MCP client starts without a project filter. On T17, `resume_task` returns `state: "superseded"`, `superseded_by: "T18"` and a null `next_step`. The inventory receipt stays on T17. Only T18 appears in `review_work`. The reader follows the link using `resume_task` with `{"project":"sim-atlas","task_id":"T18"}` and checks that T18 offers `prepare-schema` using JuniperDB.
+3. **Check the retry.** The operator submits the same completion twice. Look for `T18   complete`, one local receipt, no unfinished work and confirmation that both temporary databases were removed. This exercise makes no model calls and performs no external work. MCP readers can inspect plans and receipts. Only the lab operator changes them.
 
 In `resume_task`, `superseded_by` and `supersedes` are exact task ID strings. The latter points back from `T18` to `T17`. To understand the decision behind the change, follow a `planned_sources` reference with `trace_memory`. Its `superseded_by` and `supersedes` links connect claims by source ID and revision.
 
