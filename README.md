@@ -81,13 +81,23 @@ With the lab running, use `python3 -B scripts/rehearse.py`. It creates two dispo
 | The full transcript arrives twice | One new source waits for processing. |
 | A worker drains the queue | Riley switched to JuniperDB. Recheck the plan before preparing the schema. The forgotten turn stays out of ordinary answers. |
 
+## Recover a change recorded by Codex while memory was offline
+
+On the lab Mac, start PostgreSQL and build the current binary with `./scripts/lab gm init`. Then run `python3 -B scripts/rehearse_codex.py`. The rehearsal uses the Codex CLI bundled with the macOS app. It creates a private, temporary Codex profile and a disposable database. A local loopback service supplies fixed fictional assistant replies. Codex itself records the dialogue. The exercise leaves ordinary profiles and conversations alone.
+
+The Rust follower reads the first conversation, then stops. Codex resumes the same conversation and records an explicit database change while the follower is offline. After restart a fresh MCP reader must find AspenDB, retain the earlier WillowDB evidence and follow its replacement link. The user decision and assistant suggestion stay distinct. All four source messages keep their original session, turn, message, timestamp and native revision. The profile and test database are removed on exit.
+
+The first implementation treated a same-day switch as a conflict. For database, language and engine choices, an explicit change or final decision can supersede earlier choices when the same lead's original timestamps in one conversation establish the order. Missing times, ties or conflicting speakers cannot settle it by arrival order. Reading an earlier choice after the replacement becomes inaccessible cannot make it current again.
+
+This rehearses automatic capture for an isolated Atlas conversation. Ordinary desktop collection, unrestricted language and real-world screening remain unverified.
+
 ## Inspect simulated capture
 
 Greg approved retaining screened user prompts and final assistant replies. Credentials, instructions from the application, private reasoning, tool logs, attachments and anything that cannot be screened reliably stay out. Keep live capture off during testing.
 
 Both `intake signal` and its compatibility alias `intake hook` record only turn metadata and gaps. A hook may omit evidence of an attachment, so the complete screened transcript is the sole source of text for simulated intake. A skipped user prompt can suspend an earlier dependent plan. A skipped assistant reply alone cannot change the lead’s decision. See the [current signal and transcript exercise](benchmarks/follow/README.md) and the [archived direct-hook comparison](benchmarks/capture/README.md).
 
-The `follow-fixtures` command is restricted to a disposable test database and its own private fixture folder. It never takes a path from a hook. It checks for changed files every 150 ms, verifies the old prefix and waits for complete new records. Each conversation without a project retains a separate identity. To reproduce the automatic path use the [20-conversation exercise](benchmarks/follow/README.md) or run the full test suite. The [blind handoff exercise](benchmarks/handoff/README.md) checks reader behavior before and after replay.
+The `follow-fixtures` command is restricted to a disposable test database and its own private fixture folder. It never takes a path from a hook. It checks for changed files every 150 ms, verifies the old prefix and waits for complete new records. Each read gets its own UTC receipt time unless `--at` pins a fictional clock. It accepts test files and the exact local fixture provider’s CLI output inside the test directory. The `fiction-exec-` prefix is reserved for those CLI checkpoints. Each conversation without a project retains a separate identity. To reproduce the automatic path use the [20-conversation exercise](benchmarks/follow/README.md) or run the full test suite. The [blind handoff exercise](benchmarks/handoff/README.md) checks reader behavior before and after replay.
 
 To put the small fictional Atlas example in the running lab, use the following commands. Repeating the snapshot reuses the original source IDs.
 
@@ -100,7 +110,7 @@ To put the small fictional Atlas example in the running lab, use the following c
 
 - `intake hook` accepts one synthetic UserPromptSubmit, Stop or Interrupt envelope on standard input. It ignores the supplied transcript path. An optional `--hook-output` returns an empty JSON object on success so receipts stay out of the conversation. A normal receipt reports counts after the transaction commits. A worker wakes on a PostgreSQL notification and also checks every three seconds while idle.
 - `sync` takes the complete synthetic transcript on standard input. It verifies the previously accepted prefix and processes new complete lines. A partial record, missing prompt or disputed delivery holds current conclusions. A matching original can resolve a dispute. A new ID never counts as permission to switch projects. The example uses `/demo/Atlas`. The `--no-project` variant uses `/demo/Personal` and a separate reading scope for each conversation.
-- Use a `sim-` project and `fiction-` session for every intake operation. Supply a fictional UTC receipt time with `--at` for signal, hook, sync and resume. `pause` skips new material. `resume` needs a complete snapshot to skip the paused interval. Late hooks without an original timestamp must wait for the transcript. The lab accepts up to 64 KiB per record and 8 MiB per snapshot.
+- Use a `sim-` project and `fiction-` session for every intake operation. Supply a fictional UTC receipt time with `--at` for signal, hook, sync and resume. `pause` skips new material. `resume` needs a complete snapshot to skip the paused interval. Late hooks without an original timestamp must wait for the transcript. The lab limits snapshots to 8 MiB and dialogue records to 64 KiB. It can skip larger recognized tool results without storing them. Each admitted message is limited to 8,000 UTF-8 bytes.
 - `intake forget --source-id ID` parks both sides of a simulated turn. Replaying the transcript cannot restore them. A newly discovered exclusion permanently hides the affected source and any dependent reply from the reader, while keeping the original admitted record. A never-admitted message leaves no stored text.
 
 ## Browse PostgreSQL on this Mac

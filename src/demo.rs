@@ -70,6 +70,7 @@ pub async fn create(db: &Store, scenario: &str) -> Result<String> {
             conversation: "#atlas-migration".into(),
             turn_id: None,
             message_id: "quote-104".into(),
+            native_revision: None,
             sent_at: None,
         };
         let date = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();

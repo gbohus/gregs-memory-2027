@@ -253,6 +253,44 @@ fn a_recovered_change_blocks_only_the_remaining_step() -> Result<()> {
 
 #[test]
 #[ignore = "requires scripts/lab test"]
+fn same_day_switch_ends_the_original_even_after_access_to_the_switch_is_lost() -> Result<()> {
+    let s = Session {
+        project: "sim-same-day-switch",
+        id: "fiction-same-day-switch",
+    };
+    // Both arrive together. Only the original conversation times establish order.
+    let transcript = s.header()
+        + &prompt("one", JAN_3, "I chose FernDB as the database.")
+        + &prompt(
+            "two",
+            "2027-01-03T10:15:00Z",
+            "We changed the database to JuniperDB.",
+        );
+    s.intake("sync", &["--at", JAN_4], transcript.as_bytes())?;
+    let view = s.processed()?;
+    let decision = answer(&view, "database");
+    assert_eq!(decision["status"], "confirmed");
+    assert_eq!(decision["value"], "JuniperDB");
+    let later = decision["citations"][0]["source_id"].as_str().unwrap();
+    let trace = gm(&["trace", "--project", s.project, "--query", "FernDB"], &[])?;
+    let link = &trace["matches"][0]["superseded_by"][0];
+    assert_eq!(link["reason"], "change");
+    assert_eq!(link["to"]["source_id"], later);
+
+    gm(
+        &["revoke", "--project", s.project, "--source-id", later],
+        &[],
+    )?;
+    let hidden = s.recall(&[])?;
+    assert_eq!(hidden["superseded_keys"], json!(["database"]));
+    assert_eq!(hidden["answers"], json!([]));
+    assert_eq!(hidden["summary"], json!([]));
+    assert!(!hidden.to_string().contains("JuniperDB"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
 fn pause_and_forget_survive_late_hooks_and_transcript_replay() -> Result<()> {
     let s = Session {
         project: "sim-pause",

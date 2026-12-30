@@ -1,10 +1,10 @@
 //! A deterministic projection of the permitted evidence for one project.
 //! The caller supplies only the latest visible revision per source. No answers are cached.
 use crate::model::{
-    Answer, Citation, Claim, ClaimLink, Evidence, Kind, Lens, LinkReason, Message, Role, SourceRef,
-    Status,
+    Answer, Citation, Claim, ClaimLink, Evidence, Kind, Lens, LinkReason, Message, Origin, Role,
+    SourceRef, Status,
 };
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use std::collections::BTreeMap;
 
 // A visible source can still explain a past decision after losing authority.
@@ -15,6 +15,7 @@ pub(crate) struct Endings(BTreeMap<String, Vec<(NaiveDate, Limit)>>);
 
 pub(crate) enum Limit {
     Change,
+    ChangeAt(Box<Origin>),
     ReopenedBy(String),
     Corrected(String),
     MissingOriginal(String),
@@ -42,6 +43,9 @@ impl Endings {
         self.effective(&f.claim.key, date)
             .any(|(day, scope)| match scope {
                 Limit::Change => f.date < day,
+                Limit::ChangeAt(origin) => {
+                    f.date == day && f.can_order_with(origin) && f.origin.sent_at < origin.sent_at
+                }
                 Limit::ReopenedBy(speaker) => {
                     f.date < day
                         && f.status == Status::Confirmed
@@ -74,9 +78,11 @@ impl Endings {
 
 struct Fact<'a> {
     message: &'a Message,
+    origin: &'a Origin,
     claim: &'a Claim,
     status: Status,
     date: NaiveDate,
+    ordered_at: Option<DateTime<Utc>>,
     reason: Option<&'a str>,
     reset: bool,
     corrected_on: Option<NaiveDate>,
@@ -87,7 +93,8 @@ struct Fact<'a> {
 }
 
 impl<'a> Fact<'a> {
-    fn new(message: &'a Message, claim: &'a Claim) -> Self {
+    fn new(item: &'a Evidence, claim: &'a Claim) -> Self {
+        let message = &item.message;
         let status = match (message.role, claim.kind, claim.key.as_str()) {
             (Role::Agent, _, _) => Status::Suggested,
             (_, Kind::Question | Kind::Open, _) => Status::Open,
@@ -110,6 +117,7 @@ impl<'a> Fact<'a> {
         };
         Self {
             message,
+            origin: &item.origin,
             claim,
             status,
             date: if claim.kind == Kind::Correction {
@@ -117,6 +125,7 @@ impl<'a> Fact<'a> {
             } else {
                 claim.effective_on.unwrap_or(message.said_on)
             },
+            ordered_at: None,
             reason: claim.reason.as_deref(),
             reset: matches!(claim.kind, Kind::Resolution | Kind::Change),
             corrected_on: None,
@@ -130,6 +139,58 @@ impl<'a> Fact<'a> {
                 kind: claim.kind,
                 value: claim.value.clone(),
             }],
+        }
+    }
+
+    // A native message time orders statements in one conversation. It
+    // cannot date a retroactive decision or identify an unknown author.
+    fn can_order_with(&self, other: &Origin) -> bool {
+        let a = self.origin;
+        self.message.role == Role::Lead
+            && matches!(self.claim.key.as_str(), "database" | "language" | "engine")
+            && matches!(
+                self.claim.kind,
+                Kind::Decision | Kind::Change | Kind::Resolution
+            )
+            && self.message.said_on == self.date
+            && a.sent_at.is_some_and(|t| t.date_naive() == self.date)
+            && other.sent_at.is_some_and(|t| t.date_naive() == self.date)
+            && a.app == other.app
+            && a.account_id.is_some()
+            && a.account_id == other.account_id
+            && a.actor_id.is_some()
+            && a.actor_id == other.actor_id
+            && a.workspace_id == other.workspace_id
+            && a.project_id == other.project_id
+            && a.conversation_id == other.conversation_id
+    }
+
+    fn moment(&self) -> (NaiveDate, Option<DateTime<Utc>>) {
+        (self.date, self.ordered_at)
+    }
+}
+
+// Only refine a day's order when all competing lead choices are comparable.
+// Otherwise the lack of a timestamp could itself break a tie. Equal times
+// remain peers, and only an explicit change or resolution resets the choice.
+fn order_choices(facts: &mut [Fact]) {
+    let mut days = BTreeMap::new();
+    for f in facts.iter().filter(|f| {
+        f.message.role == Role::Lead
+            && (f.status == Status::Confirmed || f.claim.kind == Kind::Open)
+    }) {
+        let first = days.entry(f.date).or_insert(Some((f.message, f.origin)));
+        if first.is_some_and(|(m, origin)| {
+            m.speaker != f.message.speaker
+                || m.project != f.message.project
+                || !f.can_order_with(origin)
+        }) {
+            *first = None;
+        }
+    }
+    for f in facts {
+        if matches!(days.get(&f.date), Some(Some(_))) {
+            f.ordered_at = f.origin.sent_at;
         }
     }
 }
@@ -162,15 +223,20 @@ fn antecedent(history: &[Fact], message: &Message) -> Option<usize> {
 }
 
 fn history<'a>(
-    mut claims: Vec<(&'a Message, &'a Claim)>,
+    mut claims: Vec<(&'a Evidence, &'a Claim)>,
     owners: &[Fact],
     endings: &Endings,
 ) -> Vec<Fact<'a>> {
-    claims.sort_by_key(|(m, c)| (m.said_on, &m.source_id, m.revision, &c.value));
-    claims.dedup();
+    claims.sort_by_key(|(item, c)| {
+        let m = &item.message;
+        (m.said_on, &m.source_id, m.revision, &c.value)
+    });
+    // Alternate reference locations do not give a claim another vote.
+    claims.dedup_by(|(a, x), (b, y)| a.message == b.message && x == y);
     let mut facts = Vec::with_capacity(claims.len());
-    for (message, claim) in claims {
-        let mut fact = Fact::new(message, claim);
+    for (item, claim) in claims {
+        let message = &item.message;
+        let mut fact = Fact::new(item, claim);
         match claim.kind {
             Kind::Commitment
                 if claim.key == "migration.deadline" && message.role == Role::Participant =>
@@ -224,6 +290,9 @@ fn history<'a>(
             _ => {}
         }
         facts.push(fact);
+    }
+    if facts.iter().any(|f| f.reset && f.origin.sent_at.is_some()) {
+        order_choices(&mut facts);
     }
     facts
 }
@@ -289,10 +358,10 @@ fn retain_active(current: &mut Vec<&Fact>) {
     if let Some(start) = current
         .iter()
         .filter(|f| f.status == Status::Confirmed && f.reset)
-        .map(|f| f.date)
+        .map(|f| f.moment())
         .max()
     {
-        current.retain(|f| f.date >= start);
+        current.retain(|f| f.moment() >= start);
     }
 }
 
@@ -354,10 +423,7 @@ fn each_history(
             continue;
         }
         for claim in &item.claims {
-            grouped
-                .entry(&claim.key)
-                .or_default()
-                .push((&item.message, claim));
+            grouped.entry(&claim.key).or_default().push((item, claim));
         }
     }
     let owners = history(
@@ -444,23 +510,26 @@ pub(crate) fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
                         || (f.message.role == Role::Lead && f.claim.kind == Kind::Open))
             })
             .collect();
-        timeline.sort_by_key(|f| f.date);
+        timeline.sort_by_key(|f| f.moment());
         let mut start = 0;
         let mut seen = 0;
-        for day in timeline.chunk_by(|a, b| a.date == b.date) {
-            let today = seen;
-            seen += day.len();
-            if day.iter().any(|f| f.claim.kind == Kind::Open) {
+        for group in timeline.chunk_by(|a, b| a.moment() == b.moment()) {
+            let before = seen;
+            seen += group.len();
+            if group.iter().any(|f| f.claim.kind == Kind::Open) {
                 // Reopening one lead's choice can reveal another's earlier claim.
                 start = 0;
                 continue;
             }
-            if !day.iter().any(|f| f.reset) {
+            if !group.iter().any(|f| f.reset) {
                 continue;
             }
             let mut next = timeline[start..seen].to_vec();
             retain_active(&mut next);
-            if !next.iter().any(|f| f.reset && f.date == day[0].date) {
+            if !next
+                .iter()
+                .any(|f| f.reset && f.moment() == group[0].moment())
+            {
                 continue;
             }
             if let [new] = next.as_slice() {
@@ -475,14 +544,14 @@ pub(crate) fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
                     Kind::Resolution => LinkReason::Resolution,
                     _ => unreachable!("only changes and resolutions reset a history"),
                 };
-                let mut previous = timeline[start..today].to_vec();
+                let mut previous = timeline[start..before].to_vec();
                 retain_active(&mut previous);
                 for old in previous {
                     link(old, target, reason);
                 }
             }
             // Subsequent changes only replace sources in the current interval.
-            start = today;
+            start = before;
         }
     });
     links.sort_by(|a, b| (a.effective_on, a).cmp(&(b.effective_on, b)));
@@ -620,6 +689,53 @@ mod tests {
         assert_eq!(links[1].to.source_id, "end");
         items[0] = rival;
         assert!(supersessions(&items).is_empty());
+    }
+
+    #[test]
+    fn same_day_switches_keep_each_hop_without_giving_arrival_order_authority() {
+        let choice = |id: &str, hour, kind, value: &str| {
+            let mut e = event(id, 2, Role::Lead, kind, "database", value);
+            e.origin.account_id = Some("studio".into());
+            e.origin.actor_id = Some("ari".into());
+            e.origin.sent_at = Some(day(2).and_hms_opt(hour, 0, 0).unwrap().and_utc());
+            e
+        };
+        let first = choice("z", 10, Kind::Decision, "Oak");
+        let middle = choice("m", 11, Kind::Change, "Palm");
+        let last = choice("a", 12, Kind::Resolution, "Elm");
+        let items = [last.clone(), middle, first.clone()];
+        assert_eq!(at(&items, 2, 2)[0].value.as_deref(), Some("Elm"));
+        let links = supersessions(&items);
+        assert_eq!(links.len(), 2);
+        for (from, to) in [("z", "m"), ("m", "a")] {
+            assert!(
+                links
+                    .iter()
+                    .any(|e| e.from.source_id == from && e.to.source_id == to)
+            );
+        }
+
+        // A later clock time by itself cannot resolve a disagreement.
+        let controls: [fn(&mut Evidence); 6] = [
+            |e| e.origin.sent_at = None,
+            |e| e.origin.sent_at = Some(day(2).and_hms_opt(10, 0, 0).unwrap().and_utc()),
+            |e| e.origin.conversation_id = "elsewhere".into(),
+            |e| e.origin.actor_id = Some("another-author".into()),
+            |e| e.claims[0].kind = Kind::Decision,
+            |e| {
+                e.message.said_on = day(3);
+                e.message.learned_on = day(3);
+                e.origin.sent_at = Some(day(3).and_hms_opt(12, 0, 0).unwrap().and_utc());
+                e.claims[0].effective_on = Some(day(2));
+            },
+        ];
+        for change in controls {
+            let mut rival = last.clone();
+            change(&mut rival);
+            let pair = [first.clone(), rival];
+            assert_eq!(at(&pair, 3, 3)[0].status, Status::Conflict);
+            assert!(supersessions(&pair).is_empty());
+        }
     }
 
     #[test]

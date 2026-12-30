@@ -98,6 +98,7 @@ impl Reader {
                         conversation: "Database review".into(),
                         turn_id: None,
                         message_id: id,
+                        native_revision: None,
                         sent_at: Some(time),
                     }),
                 }

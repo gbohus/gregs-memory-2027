@@ -1,0 +1,285 @@
+//! Native records from the isolated CLI fixture. The harness can emit a
+//! "user" message in the very same turn as the real prompt.
+use super::{Event, MAX_EVENT, Part};
+use crate::store::valid_id;
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, de::IgnoredAny};
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line<T> {
+    #[serde(rename = "type")]
+    kind: String,
+    timestamp: DateTime<Utc>,
+    #[serde(rename = "ordinal")]
+    _ordinal: Option<IgnoredAny>,
+    metadata: Option<History>,
+    payload: T,
+}
+
+// Codex emits both a history record and a message. Only the complete
+// original can establish a speaker's words, never a duplicate event.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    #[serde(rename = "history_sequence")]
+    _history: u64,
+    #[serde(rename = "sampled_through_sequence")]
+    _through: u64,
+    #[serde(rename = "user_input_order")]
+    _order: Option<u64>,
+    client_authored: bool,
+    retained_source: Option<Retained>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retained {
+    id: Identity,
+    complete: bool,
+    revision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Identity {
+    message_id: String,
+    turn_id: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    id: String,
+    session_id: String,
+    originator: String,
+    source: String,
+    thread_source: String,
+    model_provider: String,
+    cwd: String,
+    agent_id: Option<IgnoredAny>,
+}
+
+// Read only the routing fields of tool results, notifications and context.
+#[derive(Deserialize)]
+struct Marker {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    role: Option<String>,
+    phase: Option<String>,
+    turn_id: Option<String>,
+    cwd: Option<String>,
+    agent_id: Option<IgnoredAny>,
+    is_meta: Option<bool>,
+    #[serde(rename = "internal_chat_message_metadata_passthrough")]
+    meta: Option<Tag>,
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    turn_id: Option<String>,
+    content_item_kinds: Option<Vec<String>>,
+}
+
+// Decode a candidate again against the exact accepted shape. Even a single
+// extra piece, annotation, attachment or unknown field excludes the whole item.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    #[serde(rename = "type")]
+    _kind: String,
+    #[serde(rename = "role")]
+    _role: String,
+    #[serde(rename = "phase")]
+    _phase: Option<String>,
+    id: String,
+    status: Option<String>,
+    content: [Text; 1],
+    #[serde(rename = "internal_chat_message_metadata_passthrough")]
+    meta: Metadata,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Text {
+    #[serde(rename = "type")]
+    kind: String,
+    text: String,
+    annotations: Option<[IgnoredAny; 0]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Metadata {
+    #[serde(rename = "turn_id")]
+    _turn: String,
+    content_item_kinds: [String; 1],
+    create_time: Option<f64>,
+    content_item_metadata: Option<[Item; 1]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    provenance: Provenance,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provenance {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+pub(super) fn parse(
+    raw: &[u8],
+    session: &str,
+    cwd: &str,
+    first: bool,
+    active_turn: &mut Option<String>,
+) -> Result<Event> {
+    let invalid = || anyhow::anyhow!("Invalid CLI fixture record");
+    if first {
+        let header: Line<Header> = serde_json::from_slice(raw).map_err(|_| invalid())?;
+        let p = header.payload;
+        ensure!(
+            raw.len() <= MAX_EVENT
+                && header.kind == "session_meta"
+                && Uuid::try_parse(session).is_ok()
+                && p.id == session
+                && p.session_id == session
+                && p.originator == "codex_exec"
+                && p.source == "exec"
+                && p.thread_source == "user"
+                && p.model_provider == "fixture"
+                && !cwd.is_empty()
+                && p.cwd == cwd
+                && p.agent_id.is_none(),
+            "Unexpected CLI fixture source"
+        );
+        *active_turn = None;
+        return Ok(Event::Ignore);
+    }
+    let line: Line<Marker> = serde_json::from_slice(raw).map_err(|_| invalid())?;
+    let p = line.payload;
+    ensure!(line.kind != "session_meta", "Unexpected session change");
+    if p.agent_id.is_some() || p.is_meta == Some(true) {
+        return Ok(Event::Ignore);
+    }
+    match (line.kind.as_str(), p.kind.as_deref()) {
+        ("turn_context", _) | ("event_msg", Some("task_started" | "turn_started")) => {
+            ensure!(
+                p.cwd.as_deref().is_none_or(|path| path == cwd),
+                "Unexpected turn source"
+            );
+            let turn = p.turn_id.context("Missing CLI turn")?;
+            valid_id(&turn)?;
+            *active_turn = Some(turn);
+            return Ok(Event::Ignore);
+        }
+        (
+            "event_msg",
+            Some("turn_aborted" | "turn_interrupted" | "task_complete" | "turn_completed"),
+        ) => {
+            let turn = p
+                .turn_id
+                .or_else(|| active_turn.clone())
+                .context("Missing CLI turn")?;
+            valid_id(&turn)?;
+            if active_turn.as_ref() == Some(&turn) {
+                *active_turn = None;
+            }
+            return Ok(
+                if matches!(p.kind.as_deref(), Some("turn_aborted" | "turn_interrupted")) {
+                    Event::Interrupted { turn }
+                } else {
+                    Event::Ignore
+                },
+            );
+        }
+        ("response_item", Some("message")) => {}
+        _ => return Ok(Event::Ignore),
+    }
+    let part = match (p.role.as_deref(), p.phase.as_deref()) {
+        (Some("user"), None) => Part::Prompt,
+        (Some("assistant"), Some("final_answer")) => Part::Answer,
+        _ => return Ok(Event::Ignore),
+    };
+    let meta = p.meta.context("Missing CLI message metadata")?;
+    if part == Part::Prompt
+        && meta
+            .content_item_kinds
+            .as_deref()
+            .is_some_and(|k| k == ["environments.environment_context"])
+    {
+        return Ok(Event::Ignore);
+    }
+    let turn = meta.turn_id.context("Missing CLI message turn")?;
+    valid_id(&turn)?;
+    if part == Part::Answer && active_turn.is_none() {
+        return Ok(Event::Ignore);
+    }
+    ensure!(
+        active_turn.as_ref() == Some(&turn),
+        "Unexpected CLI message turn"
+    );
+    if part == Part::Answer {
+        *active_turn = None;
+    }
+    let Ok(Line { payload: m, .. }) = serde_json::from_slice::<Line<Message>>(raw) else {
+        return Ok(Event::Excluded { turn, part });
+    };
+    let [piece] = m.content;
+    let accepted = match part {
+        Part::Prompt => {
+            m.status.is_none()
+                && m.meta.content_item_kinds == ["user.text"]
+                && m.meta.create_time.is_some()
+                && m.meta
+                    .content_item_metadata
+                    .is_some_and(|[item]| item.provenance.kind == "user")
+                && piece.kind == "input_text"
+                && piece.annotations.is_none()
+        }
+        Part::Answer => {
+            m.status.as_deref() == Some("completed")
+                && m.meta.content_item_kinds == ["unknown"]
+                && m.meta.content_item_metadata.is_none()
+                && m.meta.create_time.is_none()
+                && piece.kind == "output_text"
+                && piece.annotations.is_some()
+        }
+    };
+    let Some(source) = line
+        .metadata
+        .filter(|history| !history.client_authored)
+        .and_then(|history| history.retained_source)
+    else {
+        return Ok(Event::Excluded { turn, part });
+    };
+    if !accepted
+        || raw.len() > MAX_EVENT
+        || !source.complete
+        || source.id.turn_id != turn
+        || source.id.message_id != m.id
+        || Some(&source.id.role) != p.role.as_ref()
+        || valid_id(&source.revision).is_err()
+        || !super::privacy::permitted(&source.revision)
+    {
+        return Ok(Event::Excluded { turn, part });
+    }
+    valid_id(&m.id)?;
+    if piece.text.trim().is_empty() {
+        return Ok(Event::Missing { turn, part });
+    }
+    Ok(Event::Message {
+        turn,
+        part,
+        text: piece.text,
+        native_id: Some(m.id),
+        native_revision: Some(source.revision),
+        sent_at: Some(line.timestamp),
+    })
+}

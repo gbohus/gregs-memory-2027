@@ -1,6 +1,7 @@
 //! Local Codex rehearsal. The operator supplies fictional hook envelopes or a
 //! complete synthetic transcript snapshot on stdin. No user files are opened.
 mod deliveries;
+mod exec_fixture;
 mod follow;
 mod hooks;
 mod privacy;
@@ -35,6 +36,7 @@ enum Event {
         part: Part,
         text: String,
         native_id: Option<String>,
+        native_revision: Option<String>,
         sent_at: Option<DateTime<Utc>>,
     },
     Missing {
@@ -92,7 +94,16 @@ pub struct Status {
     pub conflicts: i64,
 }
 
+// A private test profile can supply a native session. Its durable checkpoint
+// uses a fictional namespace. Citations retain Codex's original UUID.
+#[derive(Clone, Copy)]
+struct ExecFixture<'a> {
+    id: &'a str,
+    cwd: &'a str,
+}
+
 struct Cursor {
+    conversation_id: String,
     offset: usize,
     digest: Option<Vec<u8>>,
     active_turn: Option<String>,
@@ -111,6 +122,20 @@ impl Session<'_> {
     }
 
     pub async fn apply(&self, db: &Store, action: Action<'_>) -> Result<Status> {
+        ensure!(
+            !self.id.starts_with("fiction-exec-")
+                || matches!(action, Action::Status | Action::Forget(_)),
+            "Native checkpoints are maintained by the isolated fixture reader"
+        );
+        self.apply_source(db, action, None).await
+    }
+
+    async fn apply_source(
+        &self,
+        db: &Store,
+        action: Action<'_>,
+        exec: Option<ExecFixture<'_>>,
+    ) -> Result<Status> {
         valid_id(self.project)?;
         valid_id(self.id)?;
         ensure!(
@@ -161,6 +186,7 @@ impl Session<'_> {
             &[&self.id,&self.project,&self.projectless]).await?
             .ok_or_else(||anyhow::anyhow!("No matching fictional session"))?;
         let mut state = Cursor {
+            conversation_id: exec.map_or(self.id, |source| source.id).to_owned(),
             offset: usize::try_from(row.try_get::<_, i64>(0)?)?,
             digest: row.try_get(1)?,
             active_turn: row.try_get(2)?,
@@ -199,7 +225,7 @@ impl Session<'_> {
                 Action::Sync(bytes, at) | Action::Follow(bytes, at) | Action::Resume(bytes, at) => {
                     let resuming = matches!(action, Action::Resume(..));
                     ensure!(!resuming || state.paused, "The session is not paused");
-                    self.reconcile(&tx, &mut state, bytes, at).await?;
+                    self.reconcile(&tx, &mut state, bytes, at, exec).await?;
                     if resuming {
                         ensure!(
                             state.offset > 0 && !state.partial,
@@ -300,7 +326,12 @@ impl Session<'_> {
         state: &mut Cursor,
         bytes: &[u8],
         at: DateTime<Utc>,
+        exec: Option<ExecFixture<'_>>,
     ) -> Result<()> {
+        let parse = |chunk: &[u8], first, turn: &mut Option<String>| match exec {
+            Some(source) => exec_fixture::parse(chunk, source.id, source.cwd, first, turn),
+            None => transcript::parse(chunk, self.id, self.cwd(), first, turn),
+        };
         ensure!((1..=9999).contains(&at.year()), "Unsupported receipt date");
         ensure!(
             bytes.len() <= MAX_SNAPSHOT,
@@ -340,7 +371,7 @@ impl Session<'_> {
                     .split_inclusive(|b| *b == b'\n')
                     .enumerate()
                 {
-                    let event = transcript::parse(chunk, self.id, self.cwd(), i == 0, &mut active)?;
+                    let event = parse(chunk, i == 0, &mut active)?;
                     if let Event::Message { turn, part, .. } = &event
                         && turns.contains(&(turn.as_str(), part.key()))
                     {
@@ -351,18 +382,11 @@ impl Session<'_> {
         }
         state.partial = false;
         for chunk in bytes[state.offset..].split_inclusive(|b| *b == b'\n') {
-            ensure!(chunk.len() <= MAX_EVENT, "Transcript record is too large");
             if !chunk.ends_with(b"\n") {
                 state.partial = true;
                 break;
             }
-            let event = transcript::parse(
-                chunk,
-                self.id,
-                self.cwd(),
-                state.offset == 0,
-                &mut state.active_turn,
-            )?;
+            let event = parse(chunk, state.offset == 0, &mut state.active_turn)?;
             self.apply_event(tx, state, event, at).await?;
             digest.update(chunk);
             state.offset += chunk.len();

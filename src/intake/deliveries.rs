@@ -24,6 +24,7 @@ struct Delivery {
     turn: String,
     part: Part,
     native: Option<String>,
+    native_revision: Option<String>,
     sent: Option<DateTime<Utc>>,
     text: String,
     observed: DateTime<Utc>,
@@ -108,12 +109,14 @@ impl Session<'_> {
                 part,
                 text,
                 native_id,
+                native_revision,
                 sent_at,
             } => Delivery {
                 turn,
                 part,
                 text,
                 native: native_id,
+                native_revision,
                 sent: sent_at,
                 observed: at,
             },
@@ -215,10 +218,10 @@ impl Session<'_> {
                 .match_existing(tx, &d, row.try_get(1)?, row.try_get(2)?)
                 .await;
         }
-        self.add(tx, &d).await
+        self.add(tx, &d, &cursor.conversation_id).await
     }
 
-    async fn add(&self, tx: &Transaction<'_>, d: &Delivery) -> Result<()> {
+    async fn add(&self, tx: &Transaction<'_>, d: &Delivery, conversation_id: &str) -> Result<()> {
         let source = format!("cap-{}", Uuid::new_v4().simple());
         let (speaker, role, actor) = match d.part {
             Part::Prompt => ("Riley", Role::Lead, USER_ID),
@@ -232,10 +235,11 @@ impl Session<'_> {
             workspace: "Fictional studio".into(),
             project_id: None,
             project: None,
-            conversation_id: self.id.into(),
+            conversation_id: conversation_id.into(),
             conversation: "Synthetic Codex dialogue".into(),
             turn_id: Some(d.turn.clone()),
             message_id: d.native.clone().unwrap_or_else(|| format!("hook-{source}")),
+            native_revision: d.native_revision.clone(),
             sent_at: d.sent,
         };
         if !self.projectless {
@@ -284,6 +288,7 @@ impl Session<'_> {
         let stated: chrono::NaiveDate = row.try_get(3)?;
         let day = d.observed.date_naive();
         if !row.try_get::<_, bool>(1)?
+            || origin.native_revision != d.native_revision
             || native.zip(d.native.as_deref()).is_some_and(|(a, b)| a != b)
             || origin.sent_at.zip(d.sent).is_some_and(|(a, b)| a != b)
             || d.sent.is_some_and(|time| time.date_naive() > learned)
@@ -439,10 +444,12 @@ mod tests {
                             turn: "turn-1".into(),
                             part,
                             native: None,
+                            native_revision: None,
                             sent: None,
                             text: text.into(),
                             observed: at,
                         },
+                        &id,
                     )
                     .await?;
             }

@@ -34,9 +34,9 @@ enum Command {
     Capture,
     /// Follow the fixed fictional fixture directory of a disposable test database.
     FollowFixtures {
-        /// Fictional receipt time for this rehearsal.
+        /// Pin the receipt time for a replay. Otherwise observe each read in UTC.
         #[arg(long)]
-        at: DateTime<Utc>,
+        at: Option<DateTime<Utc>>,
     },
     /// Exercise fictional Codex events or recover a transcript supplied on stdin.
     Intake {

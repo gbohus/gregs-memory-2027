@@ -52,6 +52,9 @@ pub struct Origin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     pub message_id: String,
+    /// Opaque source version, separate from the local revision counter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_revision: Option<String>,
     /// Original message time when the source supplies it. A day alone does
     /// not establish the order of conflicting events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +75,7 @@ impl Origin {
             conversation: "Scenario dialogue".into(),
             turn_id: None,
             message_id: source_id.into(),
+            native_revision: None,
             sent_at: None,
         }
     }

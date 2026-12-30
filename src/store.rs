@@ -12,7 +12,8 @@ use tokio::sync::{Notify, Semaphore};
 use tokio_postgres::{Client, Config, GenericClient, NoTls, Row, Transaction, types::Json};
 
 const SCHEMA: &str = include_str!("../sql/001_lab.sql");
-pub(crate) const EXTRACTOR: i32 = 4;
+// Includes the version of the replacement links derived from those claims.
+pub(crate) const EXTRACTOR: i32 = 5;
 // Discover visible work and unfinished conversations, including those that
 // have not yielded their first message. A withdrawn origin alone is hidden.
 const PERSONAL_SCOPES: &str =
@@ -625,7 +626,7 @@ pub(crate) async fn snapshot(
          ) e JOIN gm.locations loc ON (loc.project,loc.source_id)=(e.project,e.source_id)
             AND loc.revision IS NULL
             LEFT JOIN gm.intake_slots slot ON slot.source_id=e.source_id
-              AND slot.session_id=loc.location->>'conversation_id'
+              AND slot.session_id IN (loc.location->>'conversation_id', 'fiction-exec-'||(loc.location->>'conversation_id'))
             ORDER BY e.said_on,CASE WHEN slot.time_known_on>$2 THEN NULL
               ELSE (loc.location->>'sent_at')::timestamptz END NULLS LAST,
                      e.first_seen,e.source_id",

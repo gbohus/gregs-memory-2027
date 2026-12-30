@@ -2,7 +2,7 @@
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
 use greg_memory::{
-    intake::{Action, Session},
+    intake::{Action, MAX_EVENT, Session},
     model::{Lens, Status},
     store::Store,
 };
@@ -57,6 +57,48 @@ fn with_first_turn(s: &Session<'_>, prompt: &str, reply: &str) -> String {
             prompt,
         )
         .replace("I recommend Cedar.", reply)
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn a_large_tool_result_cannot_hide_the_next_decision_or_admit_oversized_dialogue()
+-> Result<()> {
+    let (db, s) = setup("sim-large-log", "fiction-large-log").await?;
+    let all = with_first_turn(&s, "I chose CobaltDB as the database.", "CobaltDB it is.");
+    let mut lines = all.lines();
+    let header = lines.next().unwrap();
+    // Even short text must stay out when the entire original exceeds the limit.
+    let prompt = format!("{}{}", " ".repeat(MAX_EVENT), lines.next().unwrap());
+    let reply = lines.next().unwrap();
+    let decision = lines.next().unwrap();
+    let log = json!({"type":"response_item", "payload":{"type":"function_call_output",
+        "output":format!("I chose QuartzDB as the database.{}", "x".repeat(MAX_EVENT))}});
+    let prefix = format!("{header}\n{prompt}\n{reply}\n{log}");
+    let malformed = format!("{prefix}!\n{decision}\n");
+    assert!(
+        s.apply(&db, Action::Follow(malformed.as_bytes(), time(4)))
+            .await
+            .is_err()
+    );
+    assert!(
+        db.recall(s.project, Lens::default())
+            .await?
+            .awaiting_transcript
+    );
+    let snapshot = format!("{prefix}\n{decision}\n");
+    let status = s
+        .apply(&db, Action::Follow(snapshot.as_bytes(), time(4)))
+        .await?;
+    assert_eq!((status.filtered, status.stored), (2, 1));
+    db.drain().await?;
+    let view = db.recall(s.project, Lens::default()).await?;
+    assert!(view.excluded && !view.awaiting_transcript);
+    assert_eq!(view.evidence.len(), 1);
+    assert_eq!(view.evidence[0].origin.message_id, "msg_u02");
+    assert!(view.answers.iter().any(|a| a.key == "database"
+        && a.value.as_deref() == Some("FernDB")
+        && a.status == Status::Confirmed));
+    Ok(())
 }
 
 #[tokio::test]

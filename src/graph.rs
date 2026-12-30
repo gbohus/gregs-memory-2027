@@ -1,7 +1,7 @@
 //! Directed replacements between concrete claims. Original rows, extraction
 //! versions and earlier interpretations survive a change in the timeline.
 use crate::{
-    model::{ClaimLink, Evidence, Kind, Lens, LinkReason, SourceRef, Status},
+    model::{ClaimLink, Evidence, Kind, Lens, LinkReason, Origin, SourceRef, Status},
     resolve::{Endings, Limit, supersessions},
     store::{EXTRACTOR, LabError, Store, read_source, snapshot, valid_id},
 };
@@ -151,19 +151,26 @@ pub(crate) async fn endings(
            ORDER BY o.source_id, s.revision DESC
          )
          SELECT e->>'key', COALESCE((e->>'effective_on')::date, h.said_on),
-              e->>'kind', CASE WHEN e->>'kind'='open' THEN h.speaker END
+              e->>'kind', CASE WHEN e->>'kind'='open' THEN h.speaker END,
+              CASE WHEN e->>'kind' IN ('change','resolution')
+                     AND COALESCE((e->>'effective_on')::date, h.said_on)=h.said_on
+                     AND loc.location->>'sent_at' IS NOT NULL
+                     AND ($2::date IS NULL OR slot.time_known_on IS NULL OR slot.time_known_on <= $2)
+                   THEN loc.location END
            FROM hidden h JOIN gm.claim_history c ON c.project=$1 AND
             (c.source_id,c.revision,c.extractor_version)=(h.source_id,h.revision,h.extractor_version)
+           LEFT JOIN gm.locations loc ON loc.project=$1 AND loc.source_id=h.source_id AND loc.revision IS NULL
+           LEFT JOIN gm.intake_slots slot ON slot.source_id=h.source_id
            CROSS JOIN LATERAL jsonb_array_elements(c.endings) e
            WHERE h.role='lead'
          UNION ALL
-         SELECT c.claim_key,c.effective_on,c.reason,c.from_source
+         SELECT c.claim_key,c.effective_on,c.reason,c.from_source,NULL::jsonb
            FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND
             (c.to_source,c.to_revision)=(h.source_id,h.revision)
            WHERE c.retired_at IS NULL AND
              (c.reason='correction' OR (h.role='participant' AND c.reason='change'))
          UNION ALL
-         SELECT c.claim_key,c.effective_on,'missing',c.to_source
+         SELECT c.claim_key,c.effective_on,'missing',c.to_source,NULL::jsonb
            FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND c.from_source=h.source_id
            WHERE c.retired_at IS NULL AND c.reason='correction'",
          &[&project,&lens.known_by]).await?;
@@ -176,6 +183,15 @@ pub(crate) async fn endings(
             "change" | "resolution" => Limit::Change,
             _ => anyhow::bail!("Unknown transition"),
         };
+        // The timestamp may rule out an older choice in this conversation.
+        // Keep it internal even when the link could not be materialized.
+        if let Some(Json(origin)) = r.try_get::<_, Option<Json<Origin>>>(4)? {
+            limits.add(
+                r.try_get(0)?,
+                r.try_get(1)?,
+                Limit::ChangeAt(Box::new(origin)),
+            );
+        }
         limits.add(r.try_get(0)?, r.try_get(1)?, kind);
     }
     Ok(limits)

@@ -1,6 +1,6 @@
 //! Scratch-only automatic replay. There is no user-supplied path or Codex home
 //! discovery. Only this test database's private synthetic folder is eligible.
-use super::{Action, MAX_EVENT, MAX_SNAPSHOT, Session, transcript};
+use super::{Action, ExecFixture, MAX_EVENT, MAX_SNAPSHOT, Session, exec_fixture, transcript};
 use crate::store::{Store, valid_id};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -55,29 +55,96 @@ fn stamp(meta: &Metadata) -> Stamp {
     )
 }
 
-fn list(path: &Path) -> Result<HashMap<String, Stamp>> {
-    let mut found = HashMap::new();
+// Only the new test profile inside this scratch directory is eligible.
+// Never consult CODEX_HOME, a transcript path from a hook or the user's home.
+fn exec_rollouts(root: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut dir = root.to_owned();
+    for name in ["codex", "sessions"] {
+        dir.push(name);
+        if !dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.mode() & 0o077 == 0)
+        {
+            return Ok(vec![]);
+        }
+    }
+    let mut dirs = vec![dir];
+    for digits in [4, 2, 2] {
+        let mut next = Vec::new();
+        for dir in dirs {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name.as_encoded_bytes().len() == digits
+                    && name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+                    && let Ok(m) = entry.path().symlink_metadata()
+                    && m.is_dir()
+                    && m.mode() & 0o077 == 0
+                {
+                    next.push(entry.path());
+                }
+            }
+        }
+        dirs = next;
+    }
+    let mut logs = Vec::new();
+    for dir in dirs {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".jsonl"))
+                && let Some(rest) = stem.strip_prefix("rollout-")
+                && let Some((date, id)) = rest.split_at_checked(19)
+                && chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H-%M-%S").is_ok()
+                && let Some(id) = id.strip_prefix('-')
+                && id.len() == 36
+                && uuid::Uuid::try_parse(id).is_ok()
+            {
+                logs.push((format!("fiction-exec-{id}"), entry.path()));
+            }
+        }
+    }
+    Ok(logs)
+}
+
+fn list(path: &Path) -> Result<HashMap<String, (PathBuf, Stamp)>> {
     private_tree(path)?;
+    let mut candidates = exec_rollouts(path)?;
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".jsonl")) else {
-            continue;
-        };
-        if id.starts_with("fiction-")
+        if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".jsonl"))
+            && id.starts_with("fiction-")
+            && !id.starts_with("fiction-exec-")
             && valid_id(id).is_ok()
-            && let Ok(meta) = entry.path().symlink_metadata()
+        {
+            candidates.push((id.to_owned(), entry.path()));
+        }
+    }
+    let mut found = HashMap::new();
+    for (id, candidate) in candidates {
+        if let Ok(meta) = candidate.symlink_metadata()
             && meta.is_file()
             && meta.nlink() == 1
         {
-            found.insert(id.to_owned(), stamp(&meta));
+            ensure!(
+                found.insert(id, (candidate, stamp(&meta))).is_none(),
+                "Ambiguous rehearsal file"
+            );
         }
     }
     Ok(found)
 }
 
-fn read(path: &Path, expected: Stamp) -> Result<Vec<u8>> {
-    private_tree(path.parent().context("Missing rehearsal directory")?)?;
+fn read(root: &Path, path: &Path, expected: Stamp) -> Result<Vec<u8>> {
+    private_tree(root)?;
+    for parent in path.ancestors().skip(1).take_while(|p| *p != root) {
+        let meta = parent.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && meta.mode() & 0o077 == 0,
+            "Expected private fixture directories"
+        );
+    }
     let file = File::open(path)?;
     let meta = file.metadata()?;
     ensure!(
@@ -95,7 +162,7 @@ fn read(path: &Path, expected: Stamp) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn ingest(db: &Store, id: &str, bytes: &[u8], at: DateTime<Utc>) -> Result<()> {
+async fn ingest(db: &Store, root: &Path, id: &str, bytes: &[u8], at: DateTime<Utc>) -> Result<()> {
     let header = bytes
         .split_inclusive(|b| *b == b'\n')
         .next()
@@ -106,6 +173,24 @@ async fn ingest(db: &Store, id: &str, bytes: &[u8], at: DateTime<Utc>) -> Result
     );
     // Validate the envelope before deriving a reading scope. Never trust
     // cwd as an input path or a user-supplied project name.
+    if let Some(uuid) = id.strip_prefix("fiction-exec-") {
+        let work = root.join("work");
+        let cwd = work.to_str().context("Invalid rehearsal path")?;
+        exec_fixture::parse(header, uuid, cwd, true, &mut None)?;
+        let session = Session {
+            id,
+            project: "sim-atlas",
+            projectless: false,
+        };
+        session
+            .apply_source(
+                db,
+                Action::Follow(bytes, at),
+                Some(ExecFixture { id: uuid, cwd }),
+            )
+            .await?;
+        return Ok(());
+    }
     let projectless = transcript::parse(header, id, "/demo/Atlas", true, &mut None).is_err();
     if projectless {
         transcript::parse(header, id, "/demo/Personal", true, &mut None)?;
@@ -120,7 +205,7 @@ async fn ingest(db: &Store, id: &str, bytes: &[u8], at: DateTime<Utc>) -> Result
     Ok(())
 }
 
-async fn scan(db: &Store, root: PathBuf, at: DateTime<Utc>) -> Result<()> {
+async fn scan(db: &Store, root: PathBuf, fixed: Option<DateTime<Utc>>) -> Result<()> {
     let mut previous = HashMap::new();
     let mut warned = false;
     loop {
@@ -128,11 +213,14 @@ async fn scan(db: &Store, root: PathBuf, at: DateTime<Utc>) -> Result<()> {
         let files = spawn_blocking(move || list(&path)).await??;
         let mut accepted = HashMap::new();
         let mut failed = false;
-        for (id, info) in files {
+        for (id, (path, info)) in files {
             if previous.get(&id) != Some(&info) {
-                let path = root.join(format!("{id}.jsonl"));
-                let result = match spawn_blocking(move || read(&path, info)).await? {
-                    Ok(bytes) => ingest(db, &id, &bytes, at).await,
+                let base = root.clone();
+                let read_result = spawn_blocking(move || read(&base, &path, info)).await?;
+                // The receipt time follows the read, including after a restart.
+                let at = fixed.unwrap_or_else(Utc::now);
+                let result = match read_result {
+                    Ok(bytes) => ingest(db, &root, &id, &bytes, at).await,
                     Err(error) => Err(error),
                 };
                 if result.is_err() {
@@ -165,7 +253,7 @@ async fn scan(db: &Store, root: PathBuf, at: DateTime<Utc>) -> Result<()> {
     }
 }
 
-pub async fn follow_fixtures(db: &Store, at: DateTime<Utc>) -> Result<()> {
+pub async fn follow_fixtures(db: &Store, at: Option<DateTime<Utc>>) -> Result<()> {
     let settings = db
         .client()
         .await?

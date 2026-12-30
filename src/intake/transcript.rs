@@ -1,6 +1,6 @@
 //! Decode one record from a fictional, chronological Codex transcript.
 //! The caller owns the durable cursor and reconciles hook and transcript IDs.
-use super::{Event, Part};
+use super::{Event, MAX_EVENT, Part};
 use crate::store::valid_id;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -89,6 +89,22 @@ pub(super) fn parse(
         payload: p,
         timestamp,
     } = serde_json::from_slice(raw).map_err(|_| anyhow::anyhow!("Invalid transcript record"))?;
+    // A large tool result should not strand the next decision. Decode the
+    // complete record inside the snapshot limit before trusting its type.
+    let oversized = raw.len() > MAX_EVENT;
+    if oversized {
+        ensure!(
+            !first
+                && matches!(
+                    (kind.as_str(), p.kind.as_deref()),
+                    (
+                        "response_item",
+                        Some("function_call_output" | "custom_tool_call_output" | "message")
+                    ) | ("event_msg", Some("exec_command_end" | "mcp_tool_call_end"))
+                ),
+            "Transcript record is too large"
+        );
+    }
     if first {
         valid_id(session)?;
         ensure!(
@@ -191,7 +207,8 @@ pub(super) fn parse(
     // An unsupported original cannot be filled by a later text-only hook.
     // Unknown message fields may carry attachments outside the text array.
     // Keep true gaps (missing or blank text) distinct so recovery can retry.
-    if matches!(p.content, Some(Content::Unsupported(_)))
+    if oversized
+        || matches!(p.content, Some(Content::Unsupported(_)))
         || !p.other.is_empty()
         || meta.is_some_and(|m| {
             !m.other.is_empty()
@@ -215,6 +232,7 @@ pub(super) fn parse(
         part,
         text: text.to_owned(),
         native_id: p.id,
+        native_revision: None,
         sent_at: timestamp,
     })
 }
@@ -270,6 +288,7 @@ mod tests {
                         .unwrap()
                         .into(),
                     native_id: Some(id.into()),
+                    native_revision: None,
                     sent_at: Some(original["timestamp"].as_str().unwrap().parse()?),
                 }
             );
