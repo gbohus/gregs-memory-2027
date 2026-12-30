@@ -324,6 +324,10 @@ async fn main() -> Result<()> {
         } => {
             if let Some(id) = &project {
                 store::valid_id(id)?;
+                ensure!(
+                    !allow_write || !id.starts_with("sim-"),
+                    "Projects starting with sim- reserve writes for transcript intake. Omit --allow-write to connect read-only."
+                );
             }
             return mcp::serve(db, project, allow_write).await;
         }

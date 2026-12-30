@@ -320,6 +320,9 @@ def main(*, mcp_database=LAB):
         if args.project is not None:
             require(re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", args.project),
                     "Use a project ID of 1 to 96 letters, digits, dots, hyphens or underscores.")
+            require(not (args.allow_write and args.project.startswith("sim-")),
+                    "Projects starting with sim- reserve writes for transcript intake. "
+                    "Omit --allow-write to connect read-only.")
             invocation.append("--project=" + args.project)
         if args.action == "mcp-config":
             print("[mcp_servers.gregs_memory_2027_lab]")

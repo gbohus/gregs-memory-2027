@@ -24,6 +24,8 @@ A new lab starts empty. To add a fictional project, run `./scripts/lab gm demo t
 
 Run `./scripts/lab mcp-config --allow-write` to print a replacement entry under the same server name. It launches `./scripts/lab mcp --allow-write`, which adds `write_memory` to the four read tools. To limit reads and writes to one project, use `./scripts/lab mcp-config --allow-write --project lantern-writer`. Reconnect for startup options to take effect.
 
+Projects beginning with `sim-` receive their messages through transcript intake. For these projects, use a read-only connection such as `./scripts/lab mcp-config --project sim-atlas`. Both configuration and startup reject `--allow-write` when bound to one of these projects.
+
 On a connection without a fixed project, call `write_memory` with all five arguments. On a connection bound to `lantern-writer`, omit `project` entirely.
 
 ```json
@@ -36,7 +38,7 @@ On a connection without a fixed project, call `write_memory` with all five argum
 }
 ```
 
-Use known IDs of 1 to 96 ASCII letters, digits, dots, hyphens or underscores. Projects beginning with `sim-` are reserved for simulated intake. Give the original message date in `YYYY-MM-DD` form. This exercise assumes memory learned the reply on that same fictional day. Use transcript intake to rehearse late delivery. Send only the complete final reply, up to 8,000 UTF-8 bytes. Never write as part of a lookup.
+Use known IDs of 1 to 96 ASCII letters, digits, dots, hyphens or underscores. Give the original message date in `YYYY-MM-DD` form. This exercise assumes memory learned the reply on that same fictional day. Use transcript intake to rehearse late delivery. Send only the complete final reply, up to 8,000 UTF-8 bytes. Never write as part of a lookup.
 
 The server screens the IDs and reply before storage and rejects the whole message if screening fails. Keep user prompts, credentials, internal instructions, private reasoning, tool logs and attachments out of this tool. Screening can miss sensitive text.
 
