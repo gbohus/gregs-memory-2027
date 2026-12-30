@@ -116,6 +116,26 @@ const ATLAS: FixtureProject = FixtureProject {
     name: "Atlas",
 };
 
+// Reserve each mapped group even before its first native session arrives.
+const NATIVE_WORKSPACES: [(&str, Option<FixtureProject>); 4] = [
+    ("work", Some(ATLAS)),
+    (
+        "atlas-west",
+        Some(FixtureProject {
+            id: "atlas-west",
+            name: "Atlas",
+        }),
+    ),
+    (
+        "lantern",
+        Some(FixtureProject {
+            id: "lantern",
+            name: "Lantern",
+        }),
+    ),
+    ("personal", None),
+];
+
 // A private test profile can supply a native session. Its durable checkpoint
 // uses a fictional namespace. Citations retain Codex's original UUID.
 #[derive(Clone, Copy)]
@@ -186,11 +206,27 @@ impl Session<'_> {
     }
 
     pub async fn apply(&self, db: &Store, action: Action<'_>) -> Result<Status> {
-        ensure!(
-            !self.id.starts_with("fiction-exec-")
-                || matches!(action, Action::Status | Action::Forget(_)),
-            "Native checkpoints are maintained by the isolated fixture reader"
-        );
+        if !matches!(action, Action::Status | Action::Forget(_)) {
+            ensure!(
+                !self.id.starts_with("fiction-exec-"),
+                "Native checkpoints are maintained by the isolated fixture reader"
+            );
+            // The first writer cannot reserve another fixture's group. The
+            // trusted watcher maps workspaces in follow::ingest. Stdin can
+            // supply only Atlas or its own unassigned conversation.
+            let allowed = match self.project.strip_prefix("sim-") {
+                Some(id) if id.starts_with("fiction-") => self.projectless && id == self.id,
+                Some(id)
+                    if NATIVE_WORKSPACES
+                        .iter()
+                        .any(|(_, p)| p.is_some_and(|route| route.id == id)) =>
+                {
+                    id == ATLAS.id && !self.projectless
+                }
+                _ => true,
+            };
+            ensure!(allowed, "This reading scope belongs to a different fixture");
+        }
         self.apply_source(db, action, None, None).await
     }
 
@@ -290,7 +326,9 @@ impl Session<'_> {
             &[&self.id,&self.project,&self.projectless]).await?
             .ok_or_else(||anyhow::anyhow!("No matching fictional session"))?;
         let existing_generation: Option<String> = row.try_get(7)?;
-        let switching = existing_generation != generation;
+        // Inspecting or forgetting an admitted message does not select a file.
+        let switching = !matches!(action, Action::Status | Action::Forget(_))
+            && existing_generation != generation;
         ensure!(!switching || generation.is_some(), "Missing native version");
         let mut state = Cursor {
             edit: edit::Edit::new(row.try_get(8)?, row.try_get(10)?),

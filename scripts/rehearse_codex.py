@@ -252,6 +252,18 @@ def reverted(db, folder):
                 and old["origin"] == item["origin"],
                 "Reverting lost or revived an earlier original.")
 
+    # Status and forgetting address a conversation. Neither operation should
+    # have to specify its current physical file or change which edit won.
+    session = ("--project", PROJECT, "--session", "fiction-exec-" + current[0]["origin"]["conversation_id"])
+    status = gm(db, "intake", "status", *session)
+    require(not status["partial"], "The completed edit still appears incomplete.")
+    gm(db, "intake", "forget", *session, "--source-id", current[0]["source_id"])
+    hidden = mcp(db, "recall", project=PROJECT)
+    require(not hidden["evidence"] and not hidden["answers"] and not hidden["summary"],
+            "Forgetting the active edit revived an earlier decision.")
+    gm(db, "restore", "--project", PROJECT, "--source-id", current[0]["source_id"])
+    require(active(path) == current, "Restoring an edit changed the active source or its identity.")
+
 
 def origins(db, folder):
     # The two teams call their projects Atlas. Neither label identifies the other team's work.
@@ -262,6 +274,18 @@ def origins(db, folder):
         ("Atlas", "atlas-west", "I chose LaurelDB as the database for Project Atlas.", "LaurelDB"),
     ]
     paths = generate_origins(folder, [prompt for _, _, prompt, _ in cases], ACK)
+    # Try these bindings before the watcher creates any rows. Otherwise a
+    # first writer can claim Lantern for Atlas and lock out the genuine source.
+    atlas = (LAB["ROOT"] / "tests/fixtures/codex-lab/baseline.jsonl").read_bytes()
+    for group, personal in (("sim-lantern", False), ("sim-atlas-west", False),
+                            (f"sim-fiction-exec-{paths[2].stem[-36:]}", False),
+                            ("sim-atlas", True)):
+        collision = subprocess.run(
+            [LAB["GM"], "intake", "sync", "--project", group, "--session", "fiction-101",
+             "--at", "2027-01-04T12:00:00Z", *(["--no-project"] if personal else [])],
+            env=LAB["environment"](db), timeout=5, capture_output=True,
+            input=atlas.replace(b"/demo/Atlas", b"/demo/Personal") if personal else atlas)
+        require(collision.returncode == 1, "A synthetic first writer claimed another workspace.")
     with follower(db) as child:
         wait_for_scan(child, db, paths, 8)
         before = mcp(db, "recall")
@@ -273,14 +297,6 @@ def origins(db, folder):
         group = f"sim-{project_id}" if project_id else f"sim-fiction-exec-{path.stem[-36:]}"
         items = check_handoff(groups[group], path, (prompt, ACK), choice, project, project_id)
         append_marker(path, items[-1])
-    # A synthetic Atlas transcript must not join Lantern just because the
-    # caller supplied its group ID. This used to mix the two decision sets.
-    collision = subprocess.run(
-        [LAB["GM"], "intake", "sync", "--project", "sim-lantern", "--session", "fiction-101",
-         "--at", "2027-01-04T12:00:00Z"], env=LAB["environment"](db), timeout=5,
-        input=(LAB["ROOT"] / "tests/fixtures/codex-lab/baseline.jsonl").read_bytes(),
-        capture_output=True)
-    require(collision.returncode == 1, "An Atlas input could write into Lantern.")
     with follower(db) as child:
         wait_for_scan(child, db, paths, 8)
         require(mcp(db, "recall") == before, "Restart changed a decision or its origin.")

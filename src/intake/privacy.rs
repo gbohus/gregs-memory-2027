@@ -24,13 +24,15 @@ pub(crate) fn permitted(text: &str) -> bool {
             r"[\p{Cc}--[\t\r\n]]|\r(?:[^\n]|\z)|[\p{Cf}--[\u{200D}]]",
             r"(?:\A|[\p{L}\p{N}])\u{200D}|\u{200D}(?:\z|[^\p{Extended_Pictographic}])",
             // Credential fields in prose, environment settings, JSON and URLs.
+            // A pasted label can close a quote or Markdown span before the
+            // separator. A formatted word alone is still ordinary dialogue.
             concat!(
-                r"\b(?:[a-z0-9_.-]+[_-])?(?:(?:pg|db)?password|passphrase|passwd|pwd|secret|token|",
+                r"\b_{0,3}(?:[a-z0-9_.-]+[_-])?(?:(?:pg|db)?password|passphrase|passwd|pwd|secret|token|",
                 r"(?:api|private|access|secret|signing)[\s_-]?key|",
                 r"(?:api|access|refresh|o?auth|session)[\s_-]?token|",
-                r#"client[\s_-]?secret|credentials?)["']?\s*(?:[:=：＝]|\bis\s+\S)"#,
+                r#"client[\s_-]?secret|credentials?)["'`*_”’]{0,4}\s*(?:[:=：＝]|\bis\s+\S)"#,
             ),
-            r#"\b(?:auth|authorization|cookie|set-cookie|x-api-key)["']?\s*[:=]"#,
+            r#"\b_{0,3}(?:auth|authorization|cookie|set-cookie|x-api-key)["'`*_”’]{0,4}\s*[:=：＝]"#,
             r"\b(?:password|passphrase|api[ _-]?key|access[ _-]?token)\s+for\s+[^\r\n]{1,64}?\s+is\s+\S",
             &format!(r#"{label}["'`*”’]*(?:\s+for\s+[\w.-]+)?\s*(?:is\b\s*)?[:=：]?\s*["'`*“‘]*{digits}"#),
             &format!(r#"{digits}["'`*”’]*\s+(?:is|as)\s+(?:(?:your|my|the)\s+)?(?:[\w.-]+\s+)?{label}"#),
@@ -96,6 +98,7 @@ mod tests {
             "fn parse_roles(role: &str) -> bool { role == \"tool\" }",
             "The tool output looks good. Can we continue?",
             "Please review my account password reset flow.",
+            "Please review the **password** reset flow.",
             "Does order 123456 need a verification code at sign-in?",
             "System instructions should be separate from developer prompts.",
             "let keys: Vec<String> = vec![];\r\n\t// résumé 👩🏽‍💻",
@@ -109,6 +112,11 @@ mod tests {
     fn rejects_the_entire_message_if_a_passage_looks_private() {
         for fragment in [
             "DB_PASSWORD=fiction",
+            "**Password**: fictional-marker",
+            "`DB_PASSWORD` = fictional-marker",
+            "“API key” is fictional-marker",
+            "**Authorization**: fictional-marker",
+            "_Cookie_： fictional-marker",
             "PGPASSWORD=example",
             "oauthToken=example",
             "X-Auth-Token: example",

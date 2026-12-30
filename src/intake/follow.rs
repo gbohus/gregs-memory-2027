@@ -1,7 +1,7 @@
 //! Scratch-only automatic replay. There is no user-supplied path or Codex home
 //! discovery. Only this test database's private synthetic folder is eligible.
 use super::{
-    ATLAS, Action, ExecFixture, FixtureProject, MAX_EVENT, Session, exec_fixture, index, transcript,
+    Action, ExecFixture, MAX_EVENT, NATIVE_WORKSPACES, Session, exec_fixture, index, transcript,
 };
 use crate::store::{Store, valid_id};
 use anyhow::{Context, Result, ensure};
@@ -587,28 +587,11 @@ async fn ingest(
             exec_fixture::header(header, uuid, file.generation.is_some())?;
         // These are fixed locations inside one disposable profile. Compare
         // exact names only. Never follow a directory supplied by a transcript.
-        let project = [
-            ("work", Some(ATLAS)),
-            (
-                "atlas-west",
-                Some(FixtureProject {
-                    id: "atlas-west",
-                    name: "Atlas",
-                }),
-            ),
-            (
-                "lantern",
-                Some(FixtureProject {
-                    id: "lantern",
-                    name: "Lantern",
-                }),
-            ),
-            ("personal", None),
-        ]
-        .into_iter()
-        .find(|(dir, _)| root.join(dir).to_str() == Some(cwd.as_str()))
-        .context("Unknown fixture workspace")?
-        .1;
+        let project = NATIVE_WORKSPACES
+            .into_iter()
+            .find(|(dir, _)| root.join(dir).to_str() == Some(cwd.as_str()))
+            .context("Unknown fixture workspace")?
+            .1;
         let scope = match project {
             Some(p) => format!("sim-{}", p.id),
             None => format!("sim-{id}"),
