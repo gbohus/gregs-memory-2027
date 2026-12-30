@@ -107,7 +107,8 @@ def check_handoff(snapshot, path, expected, choice, project):
                 and datetime.fromisoformat(origin["sent_at"]) == datetime.fromisoformat(row["timestamp"]),
                 "Original dialogue or attribution changed.")
 
-    checks = [("database", choice, "confirmed", evidence[-2])]
+    decision, = [item for item in evidence if choice in item["text"]]
+    checks = [("database", choice, "confirmed", decision)]
     if REPLY in expected:
         checks.append(("suggestion", "Cedar", "suggested", evidence[1]))
     require(len(snapshot["answers"]) == len(checks), "Extra or missing claims.")
@@ -204,16 +205,39 @@ def steered(db, folder):
     require(read_handoff(db, path, STEERED, "NorthDB") == items, "Turn restoration lost history.")
 
 
-def filtered_followup(db, folder):
-    path = generate_steered(folder, STEERED[0], STEERED[1] + " Password: fictional-only-gm27",
-                            "I recommend MeadowDB.")
-    # Replay the native bytes at two message boundaries. Only the second
-    # prompt arrives while the turn is forgotten.
+def split_followup(path):
+    # Let the reader admit the original before replaying the native follow-up.
     lines = path.read_bytes().splitlines(keepends=True)
     first, second, _ = [i for i, line in enumerate(lines, 1)
                         if (row := json.loads(line))["type"] == "response_item"
                         and "retained_source" in row.get("metadata", {})]
     path.write_bytes(b"".join(lines[:first]))
+    return b"".join(lines[first:second]), b"".join(lines[second:])
+
+
+def interrupted(db, folder):
+    dialogue = (PROMPT, "Did you get that?", ACK)
+    path = generate_steered(folder, *dialogue, interrupt=True)
+    followup, answer = split_followup(path)
+    with follower(db) as child, path.open("ab", buffering=0) as stream:
+        wait_for_scan(child, db, path, 1)
+        original, = read_handoff(db, path, (PROMPT,), "WillowDB")
+        stream.write(followup + answer)
+        wait_for_scan(child, db, path, 3)
+        first, second, final = read_handoff(db, path, dialogue, "WillowDB")
+    require(first == original and first["origin"]["turn_id"] != second["origin"]["turn_id"]
+            == final["origin"]["turn_id"], "Interruption changed the original or its turn.")
+    state = gm(db, "intake", "status", "--project", PROJECT,
+               "--session", "fiction-exec-" + original["origin"]["conversation_id"])
+    require(state["stored"] == 3 and state["interrupted"] == 1
+            and not (state["missing"] or state["filtered"] or state["conflicts"]),
+            "The interrupted answer left an unresolved or filtered message.")
+
+
+def filtered_followup(db, folder):
+    path = generate_steered(folder, STEERED[0], STEERED[1] + " Password: fictional-only-gm27",
+                            "I recommend MeadowDB.")
+    followup, answer = split_followup(path)
     with follower(db) as child, path.open("ab", buffering=0) as stream:
         wait_for_scan(child, db, path, 1)
         before = mcp(db, "recall", project=PROJECT)
@@ -222,11 +246,11 @@ def filtered_followup(db, folder):
                 "Initial choice was missing.")
         source = ("--project", PROJECT, "--source-id", original["source_id"])
         require(gm(db, "forget", *source)["changed"], "Could not park the initial choice.")
-        stream.write(b"".join(lines[first:second]))
+        stream.write(followup)
         wait_for_scan(child, db, path, 1)
         require(gm(db, "restore", *source)["changed"], "Could not restore the original.")
         restored = mcp(db, "recall", project=PROJECT)
-        stream.write(b"".join(lines[second:]))
+        stream.write(answer)
         wait_for_scan(child, db, path, 1)
         for snapshot in (restored, mcp(db, "recall", project=PROJECT)):
             require(snapshot["excluded"] and snapshot["evidence"] == [original]
@@ -256,6 +280,7 @@ if __name__ == "__main__":
     try:
         exercise(run)
         exercise(steered)
+        exercise(interrupted)
         exercise(filtered_followup)
         exercise(origins)
     except (Exception, KeyboardInterrupt) as error:
@@ -263,6 +288,7 @@ if __name__ == "__main__":
     print("Fresh MCP readers found WillowDB, then AspenDB after an offline change.")
     print("Four originals retained their native IDs and timestamps. Cedar stayed a suggestion.")
     print("A same-turn change kept both user messages and the reply together through forgetting.")
+    print("Interrupting an answer preserved the original decision and its citation.")
     print("A filtered follow-up left the restored original intact without a decision or reply.")
     print("One profile kept Atlas, Lantern and a personal conversation distinct across a restart.")
     print("Temporary Codex profiles and databases were removed.")

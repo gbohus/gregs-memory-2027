@@ -1,4 +1,4 @@
-"""Two fictional user messages in one genuine, isolated Codex app-server turn."""
+"""Steer or interrupt a fictional answer in an isolated Codex app-server session."""
 
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
@@ -15,7 +15,7 @@ from codex_fixture import CLI, _DIRECTORIES, _MARKER, _fixture, _private
 _CLIENT = "memory_steer_fixture"
 
 
-def _conversation(root, port, started, release, prompt, followup):
+def _conversation(root, port, started, release, prompt, followup, interrupt):
     env = dict(HOME=root / "home", CODEX_HOME=root / "codex", TMPDIR=root / "tmp",
                PATH="/usr/bin:/bin")
     provider = ('model_providers.fixture={name="Fictional",'
@@ -37,12 +37,18 @@ def _conversation(root, port, started, release, prompt, followup):
             child.stdin.write(json.dumps(request).encode() + b"\n")
             child.stdin.flush()
 
+        completed = []
+
         def receive(index=None):
+            if index is None and completed:
+                return completed.pop(0)
             for line in child.stdout:
                 message = json.loads(line)
-                if index is None:
-                    if message.get("method") == "turn/completed":
+                if message.get("method") == "turn/completed":
+                    if index is None:
                         return message["params"]["turn"]
+                    # Completion can precede the acknowledgement of turn/interrupt.
+                    completed.append(message["params"]["turn"])
                 elif message.get("id") == index and "method" not in message:
                     if "error" in message:
                         raise RuntimeError("Codex fixture request failed.")
@@ -65,12 +71,22 @@ def _conversation(root, port, started, release, prompt, followup):
                            input=[dict(type="text", text=prompt)])["turn"]["id"]
             if not started.wait(5):
                 raise TimeoutError("The first request did not reach the local fixture.")
-            steer = request(4, "turn/steer", threadId=session, expectedTurnId=turn,
-                            input=[dict(type="text", text=followup)])
+            message = [dict(type="text", text=followup)]
+            if interrupt:
+                request(4, "turn/interrupt", threadId=session, turnId=turn)
+                stopped = receive()
+                if stopped["id"] != turn or stopped["status"] != "interrupted":
+                    raise RuntimeError("Codex did not interrupt the first turn.")
+                turn = request(5, "turn/start", threadId=session, input=message)["turn"]["id"]
+            else:
+                steer = request(4, "turn/steer", threadId=session, expectedTurnId=turn,
+                                input=message)
+                if steer["turnId"] != turn:
+                    raise RuntimeError("Codex steered a different turn.")
             release.set()
             done = receive()
-            if steer["turnId"] != turn or done["id"] != turn or done["status"] != "completed":
-                raise RuntimeError("Codex did not complete the steered turn.")
+            if done["id"] != turn or done["status"] != "completed":
+                raise RuntimeError("Codex did not complete the follow-up.")
             return session
         finally:
             release.set()
@@ -85,8 +101,8 @@ def _conversation(root, port, started, release, prompt, followup):
                 timer.join()
 
 
-def generate_steered(root: Path, prompt: str, followup: str, reply: str) -> Path:
-    """Write a native rollout in a caller-owned empty temporary directory."""
+def generate_steered(root: Path, prompt: str, followup: str, reply: str, *, interrupt=False) -> Path:
+    """Send the follow-up during the first turn or just after interrupting it."""
     _private(root)
     if any(root.iterdir()) or not all(t.strip() for t in (prompt, followup, reply)):
         raise ValueError("Use an empty private directory and nonempty fictional dialogue.")
@@ -95,7 +111,7 @@ def generate_steered(root: Path, prompt: str, followup: str, reply: str) -> Path
 
     class Delayed(_fixture(reply)):
         def do_POST(self):
-            # Wait for turn/steer to be acknowledged before returning any model output.
+            # Keep the first answer in flight until Codex handles the follow-up.
             if self.path == "/v1/responses":
                 started.set()
                 if not release.wait(6):
@@ -115,7 +131,8 @@ def generate_steered(root: Path, prompt: str, followup: str, reply: str) -> Path
             thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
-                session = _conversation(root, server.server_port, started, release, prompt, followup)
+                session = _conversation(root, server.server_port, started, release, prompt, followup,
+                                        interrupt)
             finally:
                 server.shutdown()
                 thread.join()

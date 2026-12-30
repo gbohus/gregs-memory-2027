@@ -28,8 +28,7 @@ struct History {
     _history: u64,
     #[serde(rename = "sampled_through_sequence")]
     _through: u64,
-    #[serde(rename = "user_input_order")]
-    _order: Option<u64>,
+    user_input_order: Option<u64>,
     client_authored: bool,
     retained_source: Option<Retained>,
 }
@@ -128,10 +127,40 @@ struct Item {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Provenance {
-    #[serde(rename = "type")]
-    kind: String,
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Provenance {
+    User {},
+    Harness { hook: bool },
+}
+
+// Codex records a cancellation notice in the user role before the real
+// turn_aborted event. It has no retained source and is not a second prompt.
+// Do not recognize this by the wrapper text alone.
+fn harness_interruption(raw: &[u8], history: Option<&History>) -> bool {
+    if raw.len() > MAX_EVENT
+        || !history.is_some_and(|h| {
+            !h.client_authored && h.user_input_order.is_none() && h.retained_source.is_none()
+        })
+    {
+        return false;
+    }
+    let Ok(Line { payload: m, .. }) = serde_json::from_slice::<Line<Message>>(raw) else {
+        return false;
+    };
+    let [piece] = m.content;
+    m.status.is_none()
+        && valid_id(&m.id).is_ok()
+        && m.meta.create_time.is_some()
+        && matches!(
+            m.meta.content_item_metadata,
+            Some([Item {
+                provenance: Provenance::Harness { hook: false }
+            }])
+        )
+        && piece.kind == "input_text"
+        && piece.annotations.is_none()
+        && piece.text.trim().starts_with("<turn_aborted>")
+        && piece.text.trim().ends_with("</turn_aborted>")
 }
 
 pub(super) fn header_cwd(raw: &[u8], session: &str) -> Result<String> {
@@ -236,6 +265,15 @@ pub(super) fn parse(
         active_turn.as_ref() == Some(&turn),
         "Unexpected CLI message turn"
     );
+    if part == Part::Prompt
+        && meta
+            .content_item_kinds
+            .as_deref()
+            .is_some_and(|k| k == ["generic.turn_aborted"])
+        && harness_interruption(raw, line.metadata.as_ref())
+    {
+        return Ok(Event::Ignore);
+    }
     if part == Part::Answer {
         *active_turn = None;
     }
@@ -279,7 +317,7 @@ pub(super) fn parse(
                 && m.meta.create_time.is_some()
                 && m.meta
                     .content_item_metadata
-                    .is_some_and(|[item]| item.provenance.kind == "user")
+                    .is_some_and(|[item]| matches!(item.provenance, Provenance::User {}))
                 && piece.kind == "input_text"
                 && piece.annotations.is_none()
         }

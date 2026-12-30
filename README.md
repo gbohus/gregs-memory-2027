@@ -95,13 +95,15 @@ The Rust follower reads the first conversation, then stops. Codex resumes the sa
 
 In the second exercise the Codex app server accepts a follow-up while the first request is still running. Both user messages share one turn. Distinct message IDs keep the original GraniteDB decision, the switch to NorthDB and the final reply separate. Forgetting via the follow-up covers all three messages. Restarting leaves them dormant. Restoring via the reply brings back NorthDB and the replacement link.
 
-The third exercise replays a native follow-up with a fictional password while the first prompt is dormant. Restore brings back the original evidence. The sensitive prompt and dependent reply stay out of storage. The earlier choice cannot serve as a current answer from this incomplete turn. Each temporary profile and database is removed on exit.
+The third exercise interrupts a reply after a user chose WillowDB. Codex writes a cancellation notice in the user role. Its origin identifies it as a system notice. The reader preserves the decision and its exact citation, marks only the answer interrupted and stores the next prompt and reply. User text alone cannot mark an interruption.
+
+The fourth exercise replays a native follow-up with a fictional password while the first prompt is dormant. Restore brings back the original evidence. The sensitive prompt and dependent reply stay out of storage. The earlier choice cannot serve as a current answer from this incomplete turn. Each temporary profile and database is removed on exit.
 
 The first implementation treated a same-day switch as a conflict. For database, language and engine choices, an explicit change or final decision can supersede earlier choices when the same lead's original timestamps in one conversation establish the order. A later explicit reopening such as “We haven’t chosen a database” can leave the database undecided without disturbing the independent language choice. Missing times, ties or conflicting speakers cannot settle it by arrival order. Reading an earlier choice after the replacement becomes inaccessible cannot make it current again.
 
 The limited English reader recognizes some informal choices. “Yep, we're going with Go. The database is still undecided.” establishes a language for this project and leaves the database open. “Use Go. Hold off.” stays in the evidence without establishing a choice or cancelling an earlier one. A qualifying sentence with no clear subject can make the whole message inconclusive. A fresh agent should inspect the original before inferring why.
 
-The fourth exercise creates three independent Codex sessions in one temporary profile. Atlas chooses SpruceDB, Lantern chooses CedarDB and an unassigned conversation chooses PlumDB. The reader must find all three without a project filter, keep six original messages and identify each deciding prompt. The two personal messages have no project. Restarting must yield the same result.
+The fifth exercise creates three independent Codex sessions in one temporary profile. Atlas chooses SpruceDB, Lantern chooses CedarDB and an unassigned conversation chooses PlumDB. The reader must find all three without a project filter, keep six original messages and identify each deciding prompt. The two personal messages have no project. Restarting must yield the same result.
 
 The rehearsal assigns three known locations in advance. This proves that verified origins survive processing and replay. Everyday desktop project identification, unrestricted language and real-world screening remain unverified.
 
