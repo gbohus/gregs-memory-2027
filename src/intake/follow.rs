@@ -8,14 +8,18 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, Metadata},
     io::{BufRead, BufReader, Read, Seek},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::{io::AsyncSeekExt, task::spawn_blocking};
+use tokio::{
+    io::AsyncSeekExt,
+    task::{JoinSet, spawn_blocking},
+    time::{MissedTickBehavior, interval},
+};
 use uuid::Uuid;
 
 fn folder(socket: &str, database: &str) -> Result<PathBuf> {
@@ -585,51 +589,87 @@ async fn hold_failed_version(
     Ok(())
 }
 
+async fn read_group(
+    db: Store,
+    root: PathBuf,
+    id: String,
+    group: Group,
+    fixed: Option<DateTime<Utc>>,
+) -> Result<(String, Group, bool)> {
+    let base = root.clone();
+    let key = id.clone();
+    let candidates = group.clone();
+    let read = spawn_blocking(move || select(base, key, candidates)).await?;
+    let routing = id.starts_with("fiction-exec-") && read.is_err();
+    let at = fixed.unwrap_or_else(Utc::now);
+    let result = match read {
+        Ok((file, header)) => ingest(&db, &root, &id, file, &header, at).await,
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        let _ = hold_failed_version(&db, &id, &root, &group, routing, at).await;
+    }
+    Ok((id, group, result.is_ok()))
+}
+
 async fn scan(db: &Store, root: PathBuf, fixed: Option<DateTime<Utc>>) -> Result<()> {
+    // A locked session can span multiple scans. Keep polling while it waits
+    // and serialize versions of that conversation alone. Bound descriptor
+    // usage and database work even during a large backlog.
+    const READERS: usize = 4;
     let mut previous = HashMap::new();
-    let mut known:HashSet<String>=db.client().await?.query(
-        "SELECT session_id FROM gm.intake_sessions WHERE starts_with(session_id,'fiction-exec-')",&[]
-    ).await?.into_iter().map(|row|row.get(0)).collect();
-    let mut warned = false;
+    let mut known: HashSet<String> = db.client().await?.query(
+        "SELECT session_id FROM gm.intake_sessions WHERE starts_with(session_id,'fiction-exec-')",
+        &[],
+    ).await?.into_iter().map(|row| row.get(0)).collect();
+    let mut waiting = VecDeque::<(String, Group)>::new();
+    let mut running = HashSet::new();
+    let mut jobs = JoinSet::<Result<(String, Group, bool)>>::new();
+    let mut failed = HashSet::new();
+    let mut poll = interval(Duration::from_millis(150));
+    poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        let path = root.clone();
-        let mut files = spawn_blocking(move || list(&path)).await??;
-        for id in &known {
-            files.entry(id.clone()).or_default();
-        }
-        let mut accepted = HashMap::new();
-        let mut failed = false;
-        for (id, group) in files {
-            if previous.get(&id) != Some(&group) {
-                let base = root.clone();
-                let key = id.clone();
-                let candidates = group.clone();
-                let read_result = spawn_blocking(move || select(base, key, candidates)).await?;
-                let routing = id.starts_with("fiction-exec-") && read_result.is_err();
-                let at = fixed.unwrap_or_else(Utc::now);
-                let result = match read_result {
-                    Ok((file, header)) => ingest(db, &root, &id, file, &header, at).await,
-                    Err(error) => Err(error),
-                };
-                if result.is_err() {
-                    // A broken conversation cannot block unrelated files. Retry
-                    // transient failures and never print the rejected data.
-                    failed = true;
-                    let _ = hold_failed_version(db, &id, &root, &group, routing, at).await;
-                    continue;
+        tokio::select! {
+            _ = poll.tick() => {
+                let path = root.clone();
+                let mut files = spawn_blocking(move || list(&path)).await??;
+                for id in &known {
+                    files.entry(id.clone()).or_default();
                 }
-                if id.starts_with("fiction-exec-") {
-                    known.insert(id.clone());
+                previous.retain(|id, _| files.contains_key(id));
+                failed.retain(|id| files.contains_key(id));
+                files.retain(|id, group| !running.contains(id) && previous.get(id) != Some(group));
+                // Preserve queue order but select the newest observed file.
+                waiting.retain_mut(|(id, group)| match files.remove(id) {
+                    Some(new) => { *group = new; true }
+                    None => false,
+                });
+                waiting.extend(files);
+            }
+            Some(done) = jobs.join_next(), if !jobs.is_empty() => {
+                let (id, group, accepted) = done??;
+                running.remove(&id);
+                if accepted {
+                    failed.remove(&id);
+                    if id.starts_with("fiction-exec-") {
+                        known.insert(id.clone());
+                    }
+                    previous.insert(id, group);
+                } else {
+                    if failed.is_empty() {
+                        eprintln!("A fictional transcript is incomplete or unavailable. Retrying.");
+                    }
+                    failed.insert(id);
                 }
             }
-            accepted.insert(id, group);
         }
-        if failed && !warned {
-            eprintln!("A fictional transcript is incomplete or unavailable. Retrying.");
+        while jobs.len() < READERS
+            && let Some((id, group)) = waiting.pop_front()
+        {
+            previous.remove(&id);
+            running.insert(id.clone());
+            jobs.spawn(read_group(db.clone(), root.clone(), id, group, fixed));
         }
-        warned = failed;
-        previous = accepted;
-        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 

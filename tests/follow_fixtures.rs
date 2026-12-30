@@ -276,7 +276,58 @@ async fn a_fresh_follower_recovers_a_partial_change_once_and_keeps_personal_text
     gate.rollback().await?;
     let delivered = restarted.wait(&db, &private_scope, 3, false).await?;
     assert_eq!(delivered.answers[0].value.as_deref(), Some("JuniperDB"));
-    drop((restarted, personal, second, first));
+
+    // A delayed conversation must not stall the next scan of unrelated files.
+    let mut other = Fixture::new(&dir, "/demo/Personal", "I chose OakDB as the database.")?;
+    let other_scope = format!("sim-{}", other.id);
+    let before = restarted.wait(&db, &other_scope, 1, false).await?;
+    assert_eq!(before.answers[0].value.as_deref(), Some("OakDB"));
+    let gate = client.transaction().await?;
+    // Keep the entire observation below the follower's five-second lock timeout.
+    let progress = timeout(Duration::from_secs(3), async {
+        gate.query_one(
+            "SELECT 1 FROM gm.intake_sessions WHERE session_id=$1 FOR UPDATE",
+            &[&personal.id],
+        )
+        .await?;
+        personal
+            .file
+            .write_all(prompt(4, "We changed the database to MapleDB.").as_bytes())?;
+        let waiting = "SELECT pid FROM pg_locks WHERE NOT granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1";
+        let waiter = loop {
+            if let Some(row) = gate.query_opt(waiting, &[]).await? {
+                break row.try_get::<_, i32>(0)?;
+            }
+            sleep(Duration::from_millis(40)).await;
+        };
+        // This append cannot be part of the scan that encountered the locked row.
+        other
+            .file
+            .write_all(prompt(2, "We changed the database to PineDB.").as_bytes())?;
+        let updated = restarted.wait(&db, &other_scope, 2, false).await?;
+        let blocked: bool = gate
+            .query_one(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+                &[&waiter],
+            )
+            .await?
+            .try_get(0)?;
+        ensure!(
+            blocked,
+            "The original wait ended before the independent read"
+        );
+        Ok(updated)
+    })
+    .await;
+    gate.rollback().await?;
+    let updated = progress.context("Waiting for independent capture during a session lock")??;
+    assert_eq!(updated.answers[0].status, Status::Confirmed);
+    assert_eq!(updated.answers[0].value.as_deref(), Some("PineDB"));
+    let released = restarted.wait(&db, &private_scope, 4, false).await?;
+    assert_eq!(released.answers[0].value.as_deref(), Some("MapleDB"));
+
+    drop((restarted, other, personal, second, first));
     fs::remove_dir(dir)?;
     Ok(())
 }
