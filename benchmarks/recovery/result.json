@@ -1,0 +1,16 @@
+{
+  "postgres": "18.7",
+  "binary_sha256": "6616981f818e870afb99037ab88f832bbc0fd135f18f475171904d5efdca7e53",
+  "base_bytes": 33002181,
+  "closed_segments": 3,
+  "log_bytes": 3145728,
+  "base_alone": "withdrawn turn visible, inventory pending",
+  "missing_segment": "required target unreachable, startup refused",
+  "earlier_named_point": "matched historical state, exposed second withdrawn source",
+  "target": "gm_after_both_withdrawals",
+  "tables_matched": 12,
+  "matches_latest": true,
+  "copy_through_read_checks_seconds": 2.223,
+  "reader": "both withdrawals honored, change parked, inventory complete, review required",
+  "retry": "no duplicate, later restoration preserved plan review"
+}
