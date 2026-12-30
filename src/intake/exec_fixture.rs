@@ -134,6 +134,29 @@ struct Provenance {
     kind: String,
 }
 
+pub(super) fn header_cwd(raw: &[u8], session: &str) -> Result<String> {
+    let header: Line<Header> =
+        serde_json::from_slice(raw).map_err(|_| anyhow::anyhow!("Invalid Codex fixture header"))?;
+    let p = header.payload;
+    ensure!(
+        raw.len() <= MAX_EVENT
+            && header.kind == "session_meta"
+            && Uuid::try_parse(session).is_ok()
+            && p.id == session
+            && p.session_id == session
+            && matches!(
+                (p.originator.as_str(), p.source.as_str()),
+                ("codex_exec", "exec") | ("memory_steer_fixture", "vscode")
+            )
+            && p.thread_source == "user"
+            && p.model_provider == "fixture"
+            && !p.cwd.is_empty()
+            && p.agent_id.is_none(),
+        "Unexpected Codex fixture source"
+    );
+    Ok(p.cwd)
+}
+
 pub(super) fn parse(
     raw: &[u8],
     session: &str,
@@ -143,24 +166,9 @@ pub(super) fn parse(
 ) -> Result<Event> {
     let invalid = || anyhow::anyhow!("Invalid CLI fixture record");
     if first {
-        let header: Line<Header> = serde_json::from_slice(raw).map_err(|_| invalid())?;
-        let p = header.payload;
         ensure!(
-            raw.len() <= MAX_EVENT
-                && header.kind == "session_meta"
-                && Uuid::try_parse(session).is_ok()
-                && p.id == session
-                && p.session_id == session
-                && matches!(
-                    (p.originator.as_str(), p.source.as_str()),
-                    ("codex_exec", "exec") | ("memory_steer_fixture", "vscode")
-                )
-                && p.thread_source == "user"
-                && p.model_provider == "fixture"
-                && !cwd.is_empty()
-                && p.cwd == cwd
-                && p.agent_id.is_none(),
-            "Unexpected CLI fixture source"
+            header_cwd(raw, session)? == cwd,
+            "Unexpected fixture location"
         );
         *active_turn = None;
         return Ok(Event::Ignore);

@@ -93,7 +93,9 @@ The third exercise replays a native follow-up with a fictional password while th
 
 The first implementation treated a same-day switch as a conflict. For database, language and engine choices, an explicit change or final decision can supersede earlier choices when the same lead's original timestamps in one conversation establish the order. Missing times, ties or conflicting speakers cannot settle it by arrival order. Reading an earlier choice after the replacement becomes inaccessible cannot make it current again.
 
-This rehearses automatic capture for an isolated Atlas conversation. Ordinary desktop collection, unrestricted language and real-world screening remain unverified.
+The fourth exercise creates three independent Codex sessions in one temporary profile. Atlas chooses SpruceDB, Lantern chooses CedarDB and an unassigned conversation chooses PlumDB. The reader must find all three without a project filter, keep six original messages and identify each deciding prompt. The two personal messages have no project. Restarting must yield the same result.
+
+The rehearsal assigns three known locations in advance. This proves that verified origins survive processing and replay. Everyday desktop project identification, unrestricted language and real-world screening remain unverified.
 
 ## Inspect simulated capture
 
@@ -101,7 +103,7 @@ Greg approved retaining screened user prompts and final assistant replies. Crede
 
 Both `intake signal` and its compatibility alias `intake hook` record only turn metadata and gaps. A hook may omit evidence of an attachment, so the complete screened transcript is the sole source of text for simulated intake. A skipped user prompt can suspend an earlier dependent plan. A skipped assistant reply alone cannot change the lead’s decision. See the [current signal and transcript exercise](benchmarks/follow/README.md) and the [archived direct-hook comparison](benchmarks/capture/README.md).
 
-The `follow-fixtures` command is restricted to a disposable test database and its own private fixture folder. It never takes a path from a hook. It checks for changed files every 150 ms, verifies the old prefix and waits for complete new records. Each read gets its own UTC receipt time unless `--at` pins a fictional clock. It accepts test files and the exact local fixture provider’s CLI output inside the test directory. The `fiction-exec-` prefix is reserved for those CLI checkpoints. Each conversation without a project retains a separate identity. To reproduce the automatic path use the [20-conversation exercise](benchmarks/follow/README.md) or run the full test suite. The [blind handoff exercise](benchmarks/handoff/README.md) checks reader behavior before and after replay.
+The `follow-fixtures` command is restricted to a disposable test database and its own private fixture folder. It never takes a path from a hook. It checks for changed files every 150 ms, verifies the old prefix and waits for complete new records. Each read gets its own UTC receipt time unless `--at` pins a fictional clock. It accepts test files and the local fixture provider’s CLI or app-server output inside the test directory. The `fiction-exec-` prefix is reserved for these native checkpoints. Each conversation without a project retains a separate identity. To reproduce the automatic path use the [20-conversation exercise](benchmarks/follow/README.md) or run the full test suite. The [blind handoff exercise](benchmarks/handoff/README.md) checks reader behavior before and after replay.
 
 To put the small fictional Atlas example in the running lab, use the following commands. Repeating the snapshot reuses the original source IDs.
 

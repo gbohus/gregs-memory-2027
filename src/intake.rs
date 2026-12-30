@@ -105,10 +105,12 @@ pub struct Status {
 struct ExecFixture<'a> {
     id: &'a str,
     cwd: &'a str,
+    project: Option<&'static str>,
 }
 
 struct Cursor {
     conversation_id: String,
+    project: Option<&'static str>,
     offset: usize,
     digest: Option<Vec<u8>>,
     active_turn: Option<String>,
@@ -198,8 +200,9 @@ impl Session<'_> {
                 )
                 .await?;
             if created != 0 {
-                // Only new bindings need a namespace lock. Projectless
-                // conversations use their own private reading scope.
+                // Only new bindings need a namespace lock. Personal sessions
+                // have their own scope. Synthetic project inputs always mean
+                // Atlas, so only its native group can share that source.
                 tx.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1,270030))",
                     &[&self.project],
@@ -208,13 +211,15 @@ impl Session<'_> {
                 ensure!(
                     tx.query_opt(
                         "SELECT 1 FROM gm.intake_sessions
-                    WHERE project=$1 AND session_id<>$2 AND (projectless OR $3)
+                    WHERE project=$1 AND session_id<>$2 AND (
+                        projectless OR $3 OR (project<>'sim-atlas'
+                           AND starts_with(session_id,'fiction-exec-')<>$4))
                     LIMIT 1",
-                        &[&self.project, &self.id, &self.projectless]
+                        &[&self.project, &self.id, &self.projectless, &exec.is_some()]
                     )
                     .await?
                     .is_none(),
-                    "A projectless conversation needs its own reading scope"
+                    "The reading scope is bound to another conversation or project"
                 );
             }
         }
@@ -250,6 +255,9 @@ impl Session<'_> {
             .ok_or_else(||anyhow::anyhow!("No matching fictional session"))?;
         let mut state = Cursor {
             conversation_id: exec.map_or(self.id, |source| source.id).to_owned(),
+            project: exec.map_or((!self.projectless).then_some("Atlas"), |source| {
+                source.project
+            }),
             offset: usize::try_from(row.try_get::<_, i64>(0)?)?,
             digest: row.try_get(1)?,
             active_turn: row.try_get(2)?,

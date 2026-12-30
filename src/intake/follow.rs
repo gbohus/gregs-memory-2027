@@ -225,19 +225,36 @@ async fn ingest(
     // Validate the envelope before deriving a reading scope. Never trust
     // cwd as an input path or a user-supplied project name.
     if let Some(uuid) = id.strip_prefix("fiction-exec-") {
-        let work = root.join("work");
-        let cwd = work.to_str().context("Invalid rehearsal path")?;
-        exec_fixture::parse(header, uuid, cwd, true, &mut None)?;
+        let cwd = exec_fixture::header_cwd(header, uuid)?;
+        // These are fixed locations inside one disposable profile. Compare
+        // exact names only. Never follow a directory supplied by a transcript.
+        let project = [
+            ("work", Some("Atlas")),
+            ("lantern", Some("Lantern")),
+            ("personal", None),
+        ]
+        .into_iter()
+        .find(|(dir, _)| root.join(dir).to_str() == Some(cwd.as_str()))
+        .context("Unknown fixture workspace")?
+        .1;
+        let scope = match project {
+            Some(name) => format!("sim-{}", name.to_ascii_lowercase()),
+            None => format!("sim-{id}"),
+        };
         let session = Session {
             id,
-            project: "sim-atlas",
-            projectless: false,
+            project: &scope,
+            projectless: project.is_none(),
         };
         session
             .apply_source(
                 db,
                 Action::Follow(header, at),
-                Some(ExecFixture { id: uuid, cwd }),
+                Some(ExecFixture {
+                    id: uuid,
+                    cwd: &cwd,
+                    project,
+                }),
                 Some(file),
             )
             .await?;

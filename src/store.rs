@@ -326,10 +326,13 @@ impl Store {
         // releases the lock. Other workers can claim other rows in the meantime.
         let row = tx
             .query_opt(
-                "SELECT s.*,o.speaker,o.role,i.projectless
+                "SELECT s.*,o.speaker,o.role,
+                    CASE WHEN i.session_id IS NOT NULL
+                         THEN COALESCE(l.location->>'project','') END AS intake_project
              FROM gm.sources s JOIN gm.origins o USING(project,source_id)
              LEFT JOIN gm.intake_slots slot ON slot.source_id=s.source_id
              LEFT JOIN gm.intake_sessions i ON i.session_id=slot.session_id AND i.project=s.project
+             LEFT JOIN gm.locations l ON l.project=i.project AND l.source_id=s.source_id AND l.revision IS NULL
              WHERE s.state='pending' AND o.revoked_at IS NULL
              ORDER BY s.recorded_at,s.project,s.source_id,s.revision LIMIT 1
              FOR UPDATE OF s SKIP LOCKED",
@@ -341,12 +344,8 @@ impl Store {
         let mut message = m.clone();
         // Only the trusted fixture supplies a display name. The lab
         // namespace still governs storage and access.
-        if let Some(projectless) = row.try_get::<_, Option<bool>>("projectless")? {
-            message.project = if projectless {
-                String::new()
-            } else {
-                "Atlas".into()
-            };
+        if let Some(label) = row.try_get::<_, Option<String>>("intake_project")? {
+            message.project = label;
         }
         let result = tokio::task::spawn_blocking(move || extract(&message)).await;
         let state = if result.is_ok() { "ready" } else { "failed" };

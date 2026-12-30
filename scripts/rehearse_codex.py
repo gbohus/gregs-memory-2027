@@ -1,4 +1,4 @@
-"""Rehearse native Codex decisions across a restart and within one turn."""
+"""Rehearse native Codex decisions across restarts, follow-ups and projects."""
 
 from contextlib import contextmanager
 from datetime import datetime
@@ -9,7 +9,7 @@ import subprocess
 import time
 from uuid import UUID
 
-from codex_fixture import generate, resume
+from codex_fixture import generate, generate_origins, resume
 from rehearse import LAB, PROJECT, gm, invoke, record, require
 from steer_fixture import generate_steered
 
@@ -36,21 +36,24 @@ def follower(db):
                 child.kill()
 
 
-def wait_for_scan(child, db, path, count):
+def wait_for_scan(child, db, paths, count):
     # A reader can see the same old answer even if the second process never
     # scanned the file. Require the cursor to reach the new end of file.
-    size = path.stat().st_size
+    if not isinstance(paths, list):
+        paths = [paths]
+    ends = {f"fiction-exec-{p.stem[-36:]}": p.stat().st_size for p in paths}
+    require(len(ends) == len(paths), "Expected a distinct session for each transcript.")
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         require(child.poll() is None, "Fixture reader exited.")
         progress = LAB["query"]("""
-            SELECT json_build_array(cursor_bytes, partial,
+            SELECT json_build_array(json_object_agg(session_id, cursor_bytes), bool_or(partial),
                 (SELECT count(*) FROM gm.sources),
                 (SELECT count(*) FROM gm.sources WHERE state='ready'),
                 (SELECT count(*) FROM gm.requests))
             FROM gm.intake_sessions
-        """, db, timeout=5).splitlines()
-        if len(progress) == 1 and json.loads(progress[0]) == [size, False, count, count, count]:
+        """, db, timeout=5)
+        if json.loads(progress) == [ends, False, count, count, count]:
             return
         time.sleep(0.1)
     raise TimeoutError("Incomplete scan.")
@@ -73,8 +76,12 @@ def mcp(db, tool, **arguments):
 def read_handoff(db, path, expected, choice):
     result = mcp(db, "recall")
     snapshot, = result["projects"]
-    require(result["scope"] == "all" and snapshot["project"] == PROJECT
-            and not snapshot["awaiting_transcript"] and not snapshot["excluded"]
+    require(result["scope"] == "all" and snapshot["project"] == PROJECT, "Wrong scope.")
+    return check_handoff(snapshot, path, expected, choice, "Atlas")
+
+
+def check_handoff(snapshot, path, expected, choice, project):
+    require(not snapshot["awaiting_transcript"] and not snapshot["excluded"]
             and not snapshot["pending"] and not snapshot["failed"], "Incomplete recall.")
     with path.open("rb") as stream:
         lines = list(map(json.loads, stream))
@@ -83,15 +90,17 @@ def read_handoff(db, path, expected, choice):
     # A context wrapper can also say "user". Compare against native identities.
     native = [r for r in lines if r["type"] == "response_item"
               and "retained_source" in r.get("metadata", {})]
+    project_id = project.lower() if project is not None else None
     evidence = snapshot["evidence"]
     for item, row, text in zip(evidence, native, expected, strict=True):
         retained = row["metadata"]["retained_source"]
         identity, origin = retained["id"], item["origin"]
-        labels = (("user", "lead", "Riley") if text in (PROMPT, CHANGE, *STEERED[:2])
-                  else ("assistant", "agent", "Assistant"))
+        labels = (("assistant", "agent", "Assistant") if text in (REPLY, ACK, STEERED[-1])
+                  else ("user", "lead", "Riley"))
         require((identity["role"], item["role"], item["speaker"]) == labels
                 and item["text"] == text and item["revision"] == 1
-                and origin["app"] == "Codex" and origin["project_id"] == "atlas"
+                and item["project"] == snapshot["project"] and origin["app"] == "Codex"
+                and origin["project"] == project and origin["project_id"] == project_id
                 and origin["conversation_id"] == session and origin["turn_id"] == identity["turn_id"]
                 and origin["message_id"] == identity["message_id"] and retained["complete"]
                 and origin["native_revision"] == retained["revision"]
@@ -135,6 +144,43 @@ def run(db, folder):
     check_change(db, "WillowDB", before[0], after[2])
 
 
+def append_marker(path, last):
+    # The restarted reader must advance its cursor without adding an original.
+    with path.open("ab") as stream:
+        stream.write(record(timestamp=last["origin"]["sent_at"], type="event_msg",
+                            payload={"type": "token_count"}))
+
+
+def origins(db, folder):
+    cases = [
+        ("Atlas", "I chose SpruceDB as the database for Project Atlas.", "SpruceDB"),
+        ("Lantern", "I chose CedarDB as the database for Project Lantern.", "CedarDB"),
+        (None, "I chose PlumDB as the database.", "PlumDB"),
+    ]
+    paths = generate_origins(folder, [prompt for _, prompt, _ in cases], ACK)
+    with follower(db) as child:
+        wait_for_scan(child, db, paths, 6)
+        before = mcp(db, "recall")
+    groups = {s["project"]: s for s in before["projects"]}
+    require(before["scope"] == "all" and len(groups) == len(before["projects"]) == 3,
+            "Missing or merged Codex conversations.")
+    for path, (project, prompt, choice) in zip(paths, cases, strict=True):
+        group = f"sim-{project.lower()}" if project else f"sim-fiction-exec-{path.stem[-36:]}"
+        items = check_handoff(groups[group], path, (prompt, ACK), choice, project)
+        append_marker(path, items[-1])
+    # A synthetic Atlas transcript must not join Lantern just because the
+    # caller supplied its group ID. This used to mix the two decision sets.
+    collision = subprocess.run(
+        [LAB["GM"], "intake", "sync", "--project", "sim-lantern", "--session", "fiction-101",
+         "--at", "2027-01-04T12:00:00Z"], env=LAB["environment"](db), timeout=5,
+        input=(LAB["ROOT"] / "tests/fixtures/codex-lab/baseline.jsonl").read_bytes(),
+        capture_output=True)
+    require(collision.returncode == 1, "An Atlas input could write into Lantern.")
+    with follower(db) as child:
+        wait_for_scan(child, db, paths, 6)
+        require(mcp(db, "recall") == before, "Restart changed a decision or its origin.")
+
+
 def steered(db, folder):
     with follower(db) as child:
         path = generate_steered(folder, *STEERED)
@@ -148,9 +194,7 @@ def steered(db, folder):
     # Forget via the follow-up. An inert append proves the restarted process
     # saw the file while the original, follow-up and answer were all parked.
     gm(db, "forget", "--project", PROJECT, "--source-id", items[1]["source_id"])
-    with path.open("ab") as stream:
-        stream.write(record(timestamp=items[-1]["origin"]["sent_at"], type="event_msg",
-                            payload={"type": "token_count"}))
+    append_marker(path, items[-1])
     with follower(db) as child:
         wait_for_scan(child, db, path, 3)
         hidden = mcp(db, "recall", project=PROJECT)
@@ -213,10 +257,12 @@ if __name__ == "__main__":
         exercise(run)
         exercise(steered)
         exercise(filtered_followup)
+        exercise(origins)
     except (Exception, KeyboardInterrupt) as error:
         raise SystemExit(f"Codex rehearsal failed ({type(error).__name__}).") from None
     print("Fresh MCP readers found WillowDB, then AspenDB after an offline change.")
     print("Four originals retained their native IDs and timestamps. Cedar stayed a suggestion.")
     print("A same-turn change kept both user messages and the reply together through forgetting.")
     print("A filtered follow-up left the restored original intact without a decision or reply.")
+    print("One profile kept Atlas, Lantern and a personal conversation distinct across a restart.")
     print("Temporary Codex profiles and databases were removed.")

@@ -55,7 +55,9 @@ def _fixture(reply):
     return Handler
 
 
-def _turn(root, prompt, reply, session=None):
+def _turn(root, prompt, reply, session=None, *, workspace="work"):
+    if workspace not in ("work", "lantern", "personal") or (session is not None and workspace != "work"):
+        raise ValueError("Unexpected fixture workspace.")
     if not prompt.strip() or not reply.strip():
         raise ValueError("Expected a fictional prompt and reply.")
     # The CLI's --no-* selection flags apply only to a fresh prompt.
@@ -82,7 +84,7 @@ def _turn(root, prompt, reply, session=None):
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
-            subprocess.run(command, input=prompt.encode(), cwd=root / "work", env=env,
+            subprocess.run(command, input=prompt.encode(), cwd=root / workspace, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=15, check=True)
         finally:
@@ -96,17 +98,17 @@ def _private(path):
         raise ValueError("Expected a private fixture directory.")
 
 
-def _rollout(root):
-    files = list((root / "codex/sessions").glob("*/*/*/rollout-*.jsonl"))
-    if (len(files) != 1 or not files[0].is_file() or files[0].is_symlink()
-            or files[0].lstat().st_nlink != 1):
-        raise RuntimeError("Expected exactly one Codex fixture rollout.")
-    path = files[0]
+def _rollout(root, *, workspace="work", previous=()):
+    files = set((root / "codex/sessions").glob("*/*/*/rollout-*.jsonl"))
+    if (len(files) != len(previous) + 1 or not files.issuperset(previous)
+            or any(not f.is_file() or f.is_symlink() or f.lstat().st_nlink != 1 for f in files)):
+        raise RuntimeError("Expected exactly one new Codex fixture rollout.")
+    path, = files.difference(previous)
     with path.open("rb") as stream:
         meta = json.loads(stream.readline(64 * 1024))["payload"]
     session = str(UUID(meta["id"]))
     if (meta.get("model_provider") != "fixture" or meta.get("source") != "exec"
-            or meta.get("cwd") != str(root / "work") or meta.get("session_id") != session
+            or meta.get("cwd") != str(root / workspace) or meta.get("session_id") != session
             or not path.name.endswith(f"-{session}.jsonl")):
         raise ValueError("Unexpected Codex fixture origin.")
     return path, session
@@ -132,6 +134,19 @@ def generate(root: Path, prompt: str, reply: str) -> Path:
             stream.write(session)
         rollback.pop_all()
         return path
+
+
+def generate_origins(root: Path, prompts, reply: str) -> list[Path]:
+    """Start three independent threads within one disposable Codex profile."""
+    atlas, lantern, personal = prompts
+    paths = [generate(root, atlas, reply)]
+    root = root.resolve()
+    for workspace, prompt in (("lantern", lantern), ("personal", personal)):
+        (root / workspace).mkdir(mode=0o700)
+        _turn(root, prompt, reply, workspace=workspace)
+        path, _ = _rollout(root, workspace=workspace, previous=paths)
+        paths.append(path)
+    return paths
 
 
 def resume(root: Path, session: str, prompt: str, reply: str) -> Path:

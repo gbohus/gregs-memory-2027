@@ -246,7 +246,7 @@ impl Session<'_> {
                 .await;
         }
         let source = self
-            .add(tx, &d, &cursor.conversation_id, prompt_key)
+            .add(tx, &d, &cursor.conversation_id, cursor.project, prompt_key)
             .await?;
         if dormant {
             crate::retention::set_forgotten(tx, self.project, &source, true).await?;
@@ -259,6 +259,7 @@ impl Session<'_> {
         tx: &Transaction<'_>,
         d: &Delivery,
         conversation_id: &str,
+        project: Option<&str>,
         prompt_key: &str,
     ) -> Result<String> {
         let source = format!("cap-{}", Uuid::new_v4().simple());
@@ -266,14 +267,14 @@ impl Session<'_> {
             Part::Prompt => ("Riley", Role::Lead, USER_ID),
             Part::Answer => ("Assistant", Role::Agent, ASSISTANT_ID),
         };
-        let mut origin = Origin {
+        let origin = Origin {
             app: "Codex".into(),
             account_id: Some(ACCOUNT_ID.into()),
             actor_id: Some(actor.into()),
             workspace_id: "fiction-studio".into(),
             workspace: "Fictional studio".into(),
-            project_id: None,
-            project: None,
+            project_id: project.map(str::to_ascii_lowercase),
+            project: project.map(str::to_owned),
             conversation_id: conversation_id.into(),
             conversation: "Synthetic Codex dialogue".into(),
             turn_id: Some(d.turn.clone()),
@@ -281,10 +282,6 @@ impl Session<'_> {
             native_revision: d.native_revision.clone(),
             sent_at: d.sent,
         };
-        if !self.projectless {
-            origin.project_id = Some("atlas".into());
-            origin.project = Some("Atlas".into());
-        }
         let input = Capture {
             request_id: source.clone(),
             origin: Some(origin),
@@ -507,6 +504,7 @@ mod tests {
                             observed: at,
                         },
                         &id,
+                        Some("Atlas"),
                         "",
                     )
                     .await?;
