@@ -291,6 +291,36 @@ fn same_day_switch_ends_the_original_even_after_access_to_the_switch_is_lost() -
 
 #[test]
 #[ignore = "requires scripts/lab test"]
+fn reopening_a_choice_later_that_day_leaves_an_independent_decision_intact() -> Result<()> {
+    let s = Session {
+        project: "sim-reopen",
+        id: "fiction-reopen",
+    };
+    let transcript = s.header()
+        + &prompt("one", JAN_3, "I chose FernDB as the database. We chose Go.")
+        + &prompt(
+            "two",
+            "2027-01-03T10:15:00Z",
+            "We haven’t chosen a database.",
+        );
+    s.intake("sync", &["--at", JAN_4], transcript.as_bytes())?;
+    let view = s.processed()?;
+    let open = answer(&view, "database");
+    assert_eq!(open["status"], "open");
+    let later = open["citations"][0]["source_id"].as_str().unwrap();
+    for action in ["forget", "revoke"] {
+        gm(&[action, "--project", s.project, "--source-id", later], &[])?;
+        let hidden = s.recall(&[])?;
+        assert_eq!(hidden["superseded_keys"], json!(["database"]));
+        assert_eq!(hidden["answers"], json!([answer(&view, "language")]));
+        assert_eq!(answer(&hidden, "language")["value"], "Go");
+        assert!(!hidden["summary"].to_string().contains("FernDB"));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
 fn pause_and_forget_survive_late_hooks_and_transcript_replay() -> Result<()> {
     let s = Session {
         project: "sim-pause",

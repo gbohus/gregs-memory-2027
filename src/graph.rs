@@ -152,7 +152,7 @@ pub(crate) async fn endings(
          )
          SELECT e->>'key', COALESCE((e->>'effective_on')::date, h.said_on),
               e->>'kind', CASE WHEN e->>'kind'='open' THEN h.speaker END,
-              CASE WHEN e->>'kind' IN ('change','resolution')
+              CASE WHEN e->>'kind' IN ('change','resolution','open')
                      AND COALESCE((e->>'effective_on')::date, h.said_on)=h.said_on
                      AND loc.location->>'sent_at' IS NOT NULL
                      AND ($2::date IS NULL OR slot.time_known_on IS NULL OR slot.time_known_on <= $2)
@@ -176,22 +176,18 @@ pub(crate) async fn endings(
          &[&project,&lens.known_by]).await?;
     let mut limits = Endings::default();
     for r in rows {
+        // A verified time can end a same-day choice even when the newer
+        // source has since become unavailable. Keep the identity internal.
+        let origin = r
+            .try_get::<_, Option<Json<Origin>>>(4)?
+            .map(|Json(o)| Box::new(o));
         let kind = match r.try_get::<_, &str>(2)? {
-            "open" => Limit::ReopenedBy(r.try_get(3)?),
+            "open" => Limit::ReopenedBy(r.try_get(3)?, origin),
             "correction" => Limit::Corrected(r.try_get(3)?),
             "missing" => Limit::MissingOriginal(r.try_get(3)?),
-            "change" | "resolution" => Limit::Change,
+            "change" | "resolution" => Limit::Change(origin),
             _ => anyhow::bail!("Unknown transition"),
         };
-        // The timestamp may rule out an older choice in this conversation.
-        // Keep it internal even when the link could not be materialized.
-        if let Some(Json(origin)) = r.try_get::<_, Option<Json<Origin>>>(4)? {
-            limits.add(
-                r.try_get(0)?,
-                r.try_get(1)?,
-                Limit::ChangeAt(Box::new(origin)),
-            );
-        }
         limits.add(r.try_get(0)?, r.try_get(1)?, kind);
     }
     Ok(limits)

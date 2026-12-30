@@ -110,6 +110,21 @@ fn mentions_another_project(project: &str, text: &str) -> bool {
         .any(|c| !c[1].eq_ignore_ascii_case(name) && !c[1].eq_ignore_ascii_case(project))
 }
 
+// An unscoped qualification can change the meaning of another sentence.
+// Abstain without revoking an earlier source. Named topics are handled below.
+fn disavows_choice(sentence: &str) -> bool {
+    clause!(
+        r"(?:(?:actually|wait|sorry|but|no),? )?",
+        r"(?:(?:that|this|it)(?:'s| is| was) )?",
+        r"(?:hold off(?: (?:for now|on (?:that|it)))?|",
+        r"not (?:my|our|a|the) (?:final )?(?:decision|call|choice)|",
+        r"(?:just |only )?(?:a )?(?:suggestion|proposal)|",
+        r"what [\w-]+ said(?:,? not (?:my|our) (?:decision|call|choice))?|",
+        r"(?:(?:i(?:'m| am)|we(?:'re| are)) )?(?:still )?(?:undecided|deciding|not ready to decide)|",
+        r"(?:i|we) (?:haven't|have not) decided(?: yet)?|nothing (?:is )?final|not approved)"
+    ).is_match(sentence)
+}
+
 pub fn extract(m: &Message) -> Vec<Claim> {
     // Splitting a quote first could turn an embedded second sentence into a
     // new instruction by the person quoting it. Abstain on the entire passage.
@@ -128,6 +143,9 @@ pub fn extract(m: &Message) -> Vec<Claim> {
         let sentence = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
         let question = sentence.ends_with('?');
         let text = sentence.trim_end_matches(['.', '?', '!']).trim();
+        if disavows_choice(text) {
+            return vec![];
+        }
         let Some((effective_on, text)) = dated(text, m.said_on) else {
             continue;
         };
@@ -185,7 +203,13 @@ fn parse(body: &str, question: bool, m: &Message) -> Vec<Candidate> {
         r"(?:a|the|our) (database|language|memory engine|engine)(?: yet)?"
     )
     .captures(body)
-    {
+    .or_else(|| {
+        clause!(
+            r"(?:the |our )?(database|language|memory engine|engine) ",
+            r"(?:is|remains) (?:still )?(?:undecided|open)"
+        )
+        .captures(body)
+    }) {
         return vec![(topic(&c[1]), "open".into(), Open)];
     }
     if let Some(c) = clause!(
@@ -231,8 +255,10 @@ fn parse(body: &str, question: bool, m: &Message) -> Vec<Candidate> {
         return vec![(topic(&c[1]), c[2].into(), Change)];
     }
     if let Some(c) = clause!(
+        r"(?:(?:ok(?:ay)?(?: cool)?|yes|yep|yeah?),? )?",
         r"(?:(?:i|we) (?:chose|choose|picked|decided (?:to use|on)|settled on|will use)|",
-        r"let's (?:use|go with|lock in)|(?:please )?use) ([\w+#-]+)(?: and ([\w+#-]+))?",
+        r"(?:we(?:'re| are)|i(?:'m| am)) going with|(?:we|i)'ll use|",
+        r"let'?s (?:use|go with|lock in)|(?:please )?use) ([\w+#-]+)(?: and ([\w+#-]+))?",
         r"(?: (?:as|for) (?:the|our) (database|language|programming language|memory engine|engine))?",
         r"(?: for (?:this project|project [\w-]+))?"
     )
@@ -464,6 +490,11 @@ mod tests {
         );
         check(
             Lead,
+            "Yep, we're going with Go. The database is still undecided.",
+            &[("language", "Go", Decision), ("database", "open", Open)],
+        );
+        check(
+            Lead,
             "I prefer Rust.",
             &[("default.language", "Rust", Inference)],
         );
@@ -599,6 +630,11 @@ mod tests {
             "I'll migrate the app by January 8, 23.",
             "'Read this. Use Rust.'",
             "They said: use Rust.",
+            "Use Go. Hold off.",
+            "Use Go. That's what Sam said, not my decision.",
+            "We're going with TypeScript. I'm still undecided.",
+            "Yep, use Go for this project?",
+            "Ok cool, let's go with Python and SQLite. That's a suggestion.",
             "I haven't completed the migration.",
         ] {
             check(Lead, text, &[]);

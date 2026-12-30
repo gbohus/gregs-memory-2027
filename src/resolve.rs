@@ -14,9 +14,8 @@ use std::collections::BTreeMap;
 pub(crate) struct Endings(BTreeMap<String, Vec<(NaiveDate, Limit)>>);
 
 pub(crate) enum Limit {
-    Change,
-    ChangeAt(Box<Origin>),
-    ReopenedBy(String),
+    Change(Option<Box<Origin>>),
+    ReopenedBy(String, Option<Box<Origin>>),
     Corrected(String),
     MissingOriginal(String),
 }
@@ -42,15 +41,12 @@ impl Endings {
     fn ended(&self, f: &Fact, date: Option<NaiveDate>) -> bool {
         self.effective(&f.claim.key, date)
             .any(|(day, scope)| match scope {
-                Limit::Change => f.date < day,
-                Limit::ChangeAt(origin) => {
-                    f.date == day && f.can_order_with(origin) && f.origin.sent_at < origin.sent_at
-                }
-                Limit::ReopenedBy(speaker) => {
-                    f.date < day
-                        && f.status == Status::Confirmed
+                Limit::Change(origin) => f.precedes(day, origin.as_deref()),
+                Limit::ReopenedBy(speaker, origin) => {
+                    f.status == Status::Confirmed
                         && f.message.role == Role::Lead
                         && f.message.speaker == *speaker
+                        && f.precedes(day, origin.as_deref())
                 }
                 Limit::Corrected(source) => f.message.source_id == *source,
                 Limit::MissingOriginal(_) => false,
@@ -150,7 +146,7 @@ impl<'a> Fact<'a> {
             && matches!(self.claim.key.as_str(), "database" | "language" | "engine")
             && matches!(
                 self.claim.kind,
-                Kind::Decision | Kind::Change | Kind::Resolution
+                Kind::Decision | Kind::Change | Kind::Resolution | Kind::Open
             )
             && self.message.said_on == self.date
             && a.sent_at.is_some_and(|t| t.date_naive() == self.date)
@@ -163,6 +159,14 @@ impl<'a> Fact<'a> {
             && a.workspace_id == other.workspace_id
             && a.project_id == other.project_id
             && a.conversation_id == other.conversation_id
+    }
+
+    fn precedes(&self, day: NaiveDate, later: Option<&Origin>) -> bool {
+        self.date < day
+            || (self.date == day
+                && later.is_some_and(|origin| {
+                    self.can_order_with(origin) && self.origin.sent_at < origin.sent_at
+                }))
     }
 
     fn moment(&self) -> (NaiveDate, Option<DateTime<Utc>>) {
@@ -291,7 +295,10 @@ fn history<'a>(
         }
         facts.push(fact);
     }
-    if facts.iter().any(|f| f.reset && f.origin.sent_at.is_some()) {
+    if facts
+        .iter()
+        .any(|f| (f.reset || f.claim.kind == Kind::Open) && f.origin.sent_at.is_some())
+    {
         order_choices(&mut facts);
     }
     facts
@@ -332,8 +339,10 @@ fn retain_active(current: &mut Vec<&Fact>) {
     let mut reopened = BTreeMap::new();
     for fact in current.iter() {
         if fact.message.role == Role::Lead && fact.claim.kind == Kind::Open {
-            let last = reopened.entry(&fact.message.speaker).or_insert(fact.date);
-            *last = (*last).max(fact.date);
+            let last = reopened
+                .entry(&fact.message.speaker)
+                .or_insert(fact.moment());
+            *last = (*last).max(fact.moment());
         }
     }
     if !reopened.is_empty() {
@@ -341,15 +350,15 @@ fn retain_active(current: &mut Vec<&Fact>) {
             f.message.role != Role::Lead
                 || reopened
                     .get(&f.message.speaker)
-                    .is_none_or(|day| f.date >= *day)
+                    .is_none_or(|when| f.moment() >= *when)
         });
-        if let Some(day) = current
+        if let Some(when) = current
             .iter()
             .filter(|f| f.status == Status::Confirmed && f.message.role == Role::Lead)
-            .map(|f| f.date)
+            .map(|f| f.moment())
             .max()
         {
-            current.retain(|f| f.claim.kind != Kind::Open || f.date >= day);
+            current.retain(|f| f.claim.kind != Kind::Open || f.moment() >= when);
         }
     }
     if let Some(highest) = current.iter().map(|f| priority(f)).max() {
