@@ -1,6 +1,6 @@
 //! Reconcile one synthetic prompt or reply with an existing turn. We store
 //! source text only in the original evidence table, never in a checkpoint.
-use super::{Cursor, Event, Part, Session, privacy};
+use super::{Cursor, Event, FixtureProject, Part, Session, privacy};
 use crate::{
     codex_sample::{ACCOUNT_ID, ASSISTANT_ID, USER_ID},
     model::{Capture, Message, Origin, Role},
@@ -268,7 +268,7 @@ impl Session<'_> {
         tx: &Transaction<'_>,
         d: &Delivery,
         conversation_id: &str,
-        project: Option<&str>,
+        project: Option<FixtureProject>,
         prompt_key: &str,
     ) -> Result<String> {
         let source = format!("cap-{}", Uuid::new_v4().simple());
@@ -282,8 +282,8 @@ impl Session<'_> {
             actor_id: Some(actor.into()),
             workspace_id: "fiction-studio".into(),
             workspace: "Fictional studio".into(),
-            project_id: project.map(str::to_ascii_lowercase),
-            project: project.map(str::to_owned),
+            project_id: project.map(|p| p.id.to_owned()),
+            project: project.map(|p| p.name.to_owned()),
             conversation_id: conversation_id.into(),
             conversation: "Synthetic Codex dialogue".into(),
             turn_id: Some(d.turn.clone()),
@@ -515,7 +515,7 @@ mod tests {
                             observed: at,
                         },
                         &id,
-                        Some("Atlas"),
+                        Some(crate::intake::ATLAS),
                         "",
                     )
                     .await?;

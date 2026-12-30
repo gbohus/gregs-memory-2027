@@ -56,7 +56,8 @@ def _fixture(reply):
 
 
 def _turn(root, prompt, reply, session=None, *, workspace="work"):
-    if workspace not in ("work", "lantern", "personal") or (session is not None and workspace != "work"):
+    if (workspace not in ("work", "lantern", "personal", "atlas-west")
+            or (session is not None and workspace != "work")):
         raise ValueError("Unexpected fixture workspace.")
     if not prompt.strip() or not reply.strip():
         raise ValueError("Expected a fictional prompt and reply.")
@@ -137,11 +138,11 @@ def generate(root: Path, prompt: str, reply: str) -> Path:
 
 
 def generate_origins(root: Path, prompts, reply: str) -> list[Path]:
-    """Start three independent threads within one disposable Codex profile."""
-    atlas, lantern, personal = prompts
+    """Start four independent threads within one disposable Codex profile."""
+    atlas, lantern, personal, atlas_west = prompts
     paths = [generate(root, atlas, reply)]
     root = root.resolve()
-    for workspace, prompt in (("lantern", lantern), ("personal", personal)):
+    for workspace, prompt in (("lantern", lantern), ("personal", personal), ("atlas-west", atlas_west)):
         (root / workspace).mkdir(mode=0o700)
         _turn(root, prompt, reply, workspace=workspace)
         path, _ = _rollout(root, workspace=workspace, previous=paths)

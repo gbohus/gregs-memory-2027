@@ -65,7 +65,7 @@ pub const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
 pub const MAX_EVENT: usize = 64 * 1024;
 
 /// The namespace is independent of the project in the source application.
-/// The only allowed origins are the two fictional workspaces below.
+/// Only configured fictional locations can supply a project identity.
 pub struct Session<'a> {
     pub project: &'a str,
     pub id: &'a str,
@@ -102,6 +102,19 @@ pub struct Status {
     pub conflicts: i64,
 }
 
+// Project names are display text. The trusted route supplies the stable ID
+// separately, so unrelated conversations named Atlas cannot share a decision.
+#[derive(Clone, Copy)]
+struct FixtureProject {
+    id: &'static str,
+    name: &'static str,
+}
+
+const ATLAS: FixtureProject = FixtureProject {
+    id: "atlas",
+    name: "Atlas",
+};
+
 // A private test profile can supply a native session. Its durable checkpoint
 // uses a fictional namespace. Citations retain Codex's original UUID.
 #[derive(Clone, Copy)]
@@ -111,7 +124,7 @@ struct ExecFixture<'a> {
     inherited: Option<crate::model::HistoryBase>,
     fork: Option<crate::model::Fork>,
     cwd: &'a str,
-    project: Option<&'static str>,
+    project: Option<FixtureProject>,
 }
 
 struct Cursor {
@@ -120,7 +133,7 @@ struct Cursor {
     generation: Option<uuid::Uuid>,
     inherited: Option<crate::model::HistoryBase>,
     fork: Option<crate::model::Fork>,
-    project: Option<&'static str>,
+    project: Option<FixtureProject>,
     offset: usize,
     digest: Option<Vec<u8>>,
     active_turn: Option<String>,
@@ -284,7 +297,7 @@ impl Session<'_> {
             inherited: None,
             fork: exec.and_then(|source| source.fork),
             conversation_id: exec.map_or(self.id, |source| source.id).to_owned(),
-            project: exec.map_or((!self.projectless).then_some("Atlas"), |source| {
+            project: exec.map_or((!self.projectless).then_some(ATLAS), |source| {
                 source.project
             }),
             offset: usize::try_from(row.try_get::<_, i64>(0)?)?,

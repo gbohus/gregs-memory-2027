@@ -114,9 +114,9 @@ The fifth exercise starts a conversation and branches twice. Each new chat keeps
 
 The sixth exercise edits the original turn while the watcher is offline. Codex keeps both versions of the conversation on disk. The watcher compares the active filename in the disposable profile's SQLite index with files already checked inside that profile. A missing version or index leaves the answer pending. The reader follows the inherited bytes and record positions, keeps ThornDB and its reply as history, and links the original choice to RoseDB. An edited-out turn cannot be restored as an instruction. An ordinary forgotten turn can still be restored. The added cost is an index check and verification of inherited prefixes after changes. This adapter is specific to the tested local Codex format.
 
-The seventh exercise creates three independent Codex sessions in one temporary profile. Atlas chooses SpruceDB, Lantern chooses CedarDB and an unassigned conversation chooses PlumDB. The reader must find all three without a project filter, keep six original messages and identify each deciding prompt. The two personal messages have no project. Restarting must yield the same result.
+The seventh exercise creates four independent Codex sessions in one temporary profile. Two projects called Atlas choose different databases, SpruceDB and LaurelDB. Lantern chooses CedarDB and an unassigned conversation chooses PlumDB. A name search must find both Atlas projects. Their stable IDs must lead to separate decisions. The reader checks all eight originals after restart without revealing a local directory. The two personal messages have no project.
 
-The rehearsal assigns three known locations in advance. This proves that verified origins survive processing and replay. Everyday desktop project identification, unrestricted language and real-world screening remain unverified.
+The rehearsal assigns four known fictional locations in advance. Project IDs and display names are independent. Unknown locations are rejected. This proves that verified origins survive processing and replay. Everyday desktop project identification, unrestricted language and real-world screening remain unverified.
 
 ## Inspect simulated capture
 

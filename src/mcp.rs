@@ -67,9 +67,11 @@ fn instructions(bound: bool) -> String {
     } else {
         concat!(
             "Search all personal work by default. Recall returns scope=all with a projects ",
-            "array of separate snapshots. With only a display name, use recall with query ",
-            "and omit project. Mentions in other groups can match. Check origin.project ",
-            "and origin.conversation_id, then copy the snapshot's top-level project field ",
+            "array of separate snapshots. With a display name or native project ID, use ",
+            "recall with query and omit project. Names can repeat and other groups can ",
+            "mention the same project. Check origin.project, origin.project_id and ",
+            "origin.conversation_id. If multiple projects still fit, clarify which one ",
+            "before applying the choice. Copy the snapshot's top-level project field ",
             "exactly for a narrower read. A conversation ",
             "with no project has its own group ID and no project label. ",
             "If too_large is true, only project IDs are present. Try a specific query or ",
@@ -300,7 +302,7 @@ fn tools(bound: bool, writable: bool) -> Value {
         for tool in tools["tools"].as_array_mut().unwrap() {
             tool["inputSchema"]["properties"]["project"] = json!({
                 "type":"string","minLength":1,"maxLength":96,"pattern":"^[a-zA-Z0-9._-]+$",
-                "description":"Exact group ID from a result's project field or project_ids. If only a display name is known, omit project and use recall with query first."
+                "description":"Exact group ID from a result's project field or project_ids. For a native ID or display name, omit project and use recall with query first."
             });
             if matches!(tool["name"].as_str(), Some("recall" | "resume_task")) {
                 tool["inputSchema"]["properties"]["after_project"] = json!({

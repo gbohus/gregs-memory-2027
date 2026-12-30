@@ -58,7 +58,7 @@ Twenty initialized MCP clients tried to store the same fictional message togethe
 
 ## Use one memory across projects
 
-If you know only a display name, call `recall` with `{"query":"Atlas"}` and omit `project`. A message in another project can mention Atlas. Check the original's `origin.project` and `origin.conversation_id` before choosing a group. For a narrower read, copy the matching snapshot's top-level `project` field exactly. In the fictional example below that ID is `sim-atlas`. Supplying the display name `Atlas` as a filter can return an empty result.
+If you know only a display name, call `recall` with `{"query":"Atlas"}` and omit `project`. A message in another project can mention Atlas. The same name may also identify multiple projects. Check the original's `origin.project`, `origin.project_id` and `origin.conversation_id` before choosing a group. For a narrower read, copy the matching snapshot's top-level `project` field exactly. In the fictional example below that ID is `sim-atlas`. Supplying the display name `Atlas` or even the native ID `atlas-west` as a project filter can return an empty result. For a known native ID, search with `{"query":"atlas-west"}`, check the exact native ID on the original, then copy `sim-atlas-west` from the matching group. If all you have is a shared name and two projects fit, ask which project matters before applying either decision.
 
 For a conversation without a project, the snapshot still has a group ID. Both `origin.project` and `origin.project_id` are null. Use the group ID to revisit that conversation and keep the decision within its stated scope.
 

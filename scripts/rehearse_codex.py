@@ -80,7 +80,7 @@ def read_handoff(db, path, expected, choice):
     result = mcp(db, "recall")
     snapshot, = result["projects"]
     require(result["scope"] == "all" and snapshot["project"] == PROJECT, "Wrong scope.")
-    return check_handoff(snapshot, path, expected, choice, "Atlas")
+    return check_handoff(snapshot, path, expected, choice, "Atlas", "atlas")
 
 
 def originals(paths):
@@ -94,10 +94,9 @@ def originals(paths):
                     yield session, row
 
 
-def check_handoff(snapshot, path, expected, choice, project):
+def check_handoff(snapshot, path, expected, choice, project, project_id):
     require(not snapshot["awaiting_transcript"] and not snapshot["excluded"]
             and not snapshot["pending"] and not snapshot["failed"], "Incomplete recall.")
-    project_id = project.lower() if project is not None else None
     evidence = snapshot["evidence"]
     for item, (session, row), text in zip(evidence, originals(path), expected, strict=True):
         retained = row["metadata"]["retained_source"]
@@ -202,7 +201,7 @@ def reverted(db, folder):
             result = mcp(db, "recall")
         require("ThornDB" not in json.dumps(result), "Reverted dialogue leaked into recall.")
         snapshot, = result["projects"]
-        return check_handoff(snapshot, path, (replacement, ACK), "RoseDB", "Atlas")
+        return check_handoff(snapshot, path, (replacement, ACK), "RoseDB", "Atlas", "atlas")
 
     path = generate_reverted(folder, first, replacement, ACK, admit)
     # The index now points at the edit. With that file unavailable the
@@ -250,21 +249,24 @@ def reverted(db, folder):
 
 
 def origins(db, folder):
+    # The two teams call their projects Atlas. Neither label identifies the other team's work.
     cases = [
-        ("Atlas", "I chose SpruceDB as the database for Project Atlas.", "SpruceDB"),
-        ("Lantern", "I chose CedarDB as the database for Project Lantern.", "CedarDB"),
-        (None, "I chose PlumDB as the database.", "PlumDB"),
+        ("Atlas", "atlas", "I chose SpruceDB as the database for Project Atlas.", "SpruceDB"),
+        ("Lantern", "lantern", "I chose CedarDB as the database for Project Lantern.", "CedarDB"),
+        (None, None, "I chose PlumDB as the database.", "PlumDB"),
+        ("Atlas", "atlas-west", "I chose LaurelDB as the database for Project Atlas.", "LaurelDB"),
     ]
-    paths = generate_origins(folder, [prompt for _, prompt, _ in cases], ACK)
+    paths = generate_origins(folder, [prompt for _, _, prompt, _ in cases], ACK)
     with follower(db) as child:
-        wait_for_scan(child, db, paths, 6)
+        wait_for_scan(child, db, paths, 8)
         before = mcp(db, "recall")
     groups = {s["project"]: s for s in before["projects"]}
-    require(before["scope"] == "all" and len(groups) == len(before["projects"]) == 3,
+    require(before["scope"] == "all" and len(groups) == len(before["projects"]) == 4,
             "Missing or merged Codex conversations.")
-    for path, (project, prompt, choice) in zip(paths, cases, strict=True):
-        group = f"sim-{project.lower()}" if project else f"sim-fiction-exec-{path.stem[-36:]}"
-        items = check_handoff(groups[group], path, (prompt, ACK), choice, project)
+    require(str(folder) not in json.dumps(before), "Recall exposed a private workspace path.")
+    for path, (project, project_id, prompt, choice) in zip(paths, cases, strict=True):
+        group = f"sim-{project_id}" if project_id else f"sim-fiction-exec-{path.stem[-36:]}"
+        items = check_handoff(groups[group], path, (prompt, ACK), choice, project, project_id)
         append_marker(path, items[-1])
     # A synthetic Atlas transcript must not join Lantern just because the
     # caller supplied its group ID. This used to mix the two decision sets.
@@ -275,8 +277,14 @@ def origins(db, folder):
         capture_output=True)
     require(collision.returncode == 1, "An Atlas input could write into Lantern.")
     with follower(db) as child:
-        wait_for_scan(child, db, paths, 6)
+        wait_for_scan(child, db, paths, 8)
         require(mcp(db, "recall") == before, "Restart changed a decision or its origin.")
+    named = mcp(db, "recall", query="Atlas")["projects"]
+    require(sorted(s["project"] for s in named) == ["sim-atlas", "sim-atlas-west"],
+            "Searching by display name lost or merged an Atlas project.")
+    for group in ("sim-atlas", "sim-atlas-west"):
+        require(mcp(db, "recall", project=group) == groups[group],
+                "An exact Atlas lookup crossed project boundaries.")
 
 
 def steered(db, folder):
@@ -391,5 +399,5 @@ if __name__ == "__main__":
     print("A filtered follow-up left the restored original intact without a decision or reply.")
     print("Two forks kept six originals. Forgetting BayDB revived neither ElmDB nor MapleDB.")
     print("A revert preserved ThornDB as history and recovered RoseDB after an index outage.")
-    print("One profile kept Atlas, Lantern and a personal conversation distinct across a restart.")
+    print("One profile kept two Atlas projects, Lantern and a personal conversation distinct across a restart.")
     print("Temporary Codex profiles and databases were removed.")
