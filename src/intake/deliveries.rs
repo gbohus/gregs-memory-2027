@@ -43,7 +43,7 @@ impl Session<'_> {
     ) -> Result<()> {
         tx.execute(
             "INSERT INTO gm.intake_slots(session_id,turn_id,part,state,observed_at)
-            VALUES($1,$2,$3,$4,$5) ON CONFLICT(session_id,turn_id,part)
+            VALUES($1,$2,$3,$4,$5) ON CONFLICT(session_id,turn_id,part,prompt_key)
             DO UPDATE SET state=EXCLUDED.state WHERE gm.intake_slots.state='missing'",
             &[&self.id, &turn, &part.key(), &state, &at],
         )
@@ -90,8 +90,13 @@ impl Session<'_> {
             Event::Interrupted { turn } => {
                 return self.mark(tx, &turn, Part::Answer, "interrupted", at).await;
             }
+            Event::ExcludedPrompt { turn, native_id } => {
+                return self
+                    .exclude(tx, &turn, Part::Prompt, Some(&native_id), at)
+                    .await;
+            }
             Event::Excluded { turn, part } => {
-                return self.exclude(tx, &turn, part, at).await;
+                return self.exclude(tx, &turn, part, None, at).await;
             }
             Event::Missing { turn, part } => {
                 return self
@@ -123,17 +128,40 @@ impl Session<'_> {
         };
         let part = d.part;
         let turn = &d.turn;
-        let slot = tx
+        // Only an individually verified native prompt can be a second
+        // input. Signals without a revision still address the original slot.
+        let candidate = match (part, &d.native_revision, d.native.as_deref()) {
+            (Part::Prompt, Some(_), Some(id)) => id,
+            _ => "",
+        };
+        if !privacy::permitted(&d.text) {
+            let verified = (!candidate.is_empty()).then_some(candidate);
+            return self.exclude(tx, turn, part, verified, at).await;
+        }
+        let mut slot = tx
             .query_opt(
                 "SELECT state,source_id,native_id FROM gm.intake_slots
-            WHERE session_id=$1 AND turn_id=$2 AND part=$3",
-                &[&self.id, &turn, &part.key()],
+            WHERE session_id=$1 AND turn_id=$2 AND part=$3 AND prompt_key IN ('',$4)
+            ORDER BY (prompt_key='') LIMIT 1",
+                &[&self.id, &turn, &part.key(), &candidate],
             )
             .await?;
-        // A transcript can reveal exclusions even for a previously admitted
-        // legacy hook, including one currently forgotten or paused.
-        if !privacy::permitted(&d.text) {
-            return self.exclude(tx, turn, part, at).await;
+        let mut prompt_key = "";
+        let mut dormant = false;
+        if !candidate.is_empty()
+            && let Some(row) = &slot
+            && let Some(first) = row.try_get::<_, Option<&str>>(2)?
+            && first != candidate
+        {
+            // Follow-ups during forgetting inherit the turn's visibility.
+            // Otherwise restoring the turn could endorse a stale choice.
+            match row.try_get::<_, &str>(0)? {
+                "stored" => {}
+                "forgotten" => dormant = true,
+                _ => return Ok(()),
+            }
+            prompt_key = candidate;
+            slot = None;
         }
         let stored = if let Some(row) = &slot {
             match row.try_get::<_, &str>(0)? {
@@ -178,8 +206,8 @@ impl Session<'_> {
         if part == Part::Answer {
             // A reply to a filtered, paused or absent prompt could reproduce
             // the user's text. Never save an orphan reply as an independent source.
-            let prompt = tx
-                .query_opt(
+            let prompts = tx
+                .query(
                     "SELECT CASE WHEN o.revoked_at IS NOT NULL
                         THEN 'withdrawn' ELSE s.state END,
                         l.location->>'sent_at'
@@ -191,24 +219,23 @@ impl Session<'_> {
                     &[&self.id, &turn, &self.project],
                 )
                 .await?;
-            let permitted = match prompt.as_ref().map(|r| r.get::<_, &str>(0)) {
-                Some("stored") => true,
-                // A matching duplicate may check an existing parked reply.
-                // Never admit a new reply to a dormant prompt.
-                Some("forgotten") if stored => true,
-                Some("missing") | None => false,
-                _ => return self.mark(tx, turn, part, "filtered", at).await,
-            };
-            if !permitted {
+            if prompts.is_empty() {
                 return self.mark(tx, turn, part, "missing", at).await;
             }
-            if let (Some(time), Some(sent)) =
-                (d.sent, prompt.and_then(|r| r.get::<_, Option<String>>(1)))
-            {
-                ensure!(
-                    time >= sent.parse::<DateTime<Utc>>()?,
-                    "Reply precedes its prompt"
-                );
+            for prompt in prompts {
+                match prompt.try_get::<_, &str>(0)? {
+                    "stored" => {}
+                    // Only allow rechecking an already parked reply.
+                    "forgotten" if stored => {}
+                    "missing" => return self.mark(tx, turn, part, "missing", at).await,
+                    _ => return self.mark(tx, turn, part, "filtered", at).await,
+                }
+                if let (Some(time), Some(sent)) = (d.sent, prompt.try_get::<_, Option<&str>>(1)?) {
+                    ensure!(
+                        time >= sent.parse::<DateTime<Utc>>()?,
+                        "Reply precedes its prompt"
+                    );
+                }
             }
         }
         if let Some(row) = slot
@@ -218,10 +245,22 @@ impl Session<'_> {
                 .match_existing(tx, &d, row.try_get(1)?, row.try_get(2)?)
                 .await;
         }
-        self.add(tx, &d, &cursor.conversation_id).await
+        let source = self
+            .add(tx, &d, &cursor.conversation_id, prompt_key)
+            .await?;
+        if dormant {
+            crate::retention::set_forgotten(tx, self.project, &source, true).await?;
+        }
+        Ok(())
     }
 
-    async fn add(&self, tx: &Transaction<'_>, d: &Delivery, conversation_id: &str) -> Result<()> {
+    async fn add(
+        &self,
+        tx: &Transaction<'_>,
+        d: &Delivery,
+        conversation_id: &str,
+        prompt_key: &str,
+    ) -> Result<String> {
         let source = format!("cap-{}", Uuid::new_v4().simple());
         let (speaker, role, actor) = match d.part {
             Part::Prompt => ("Riley", Role::Lead, USER_ID),
@@ -261,12 +300,12 @@ impl Session<'_> {
             },
         };
         insert_source(tx, &input).await?;
-        tx.execute("INSERT INTO gm.intake_slots(session_id,turn_id,part,state,source_id,native_id,observed_at)
-            VALUES($1,$2,$3,'stored',$4,$5,$6) ON CONFLICT(session_id,turn_id,part)
+        tx.execute("INSERT INTO gm.intake_slots(session_id,turn_id,part,state,source_id,native_id,observed_at,prompt_key)
+            VALUES($1,$2,$3,'stored',$4,$5,$6,$7) ON CONFLICT(session_id,turn_id,part,prompt_key)
             DO UPDATE SET state='stored',source_id=$4,native_id=$5,observed_at=$6
             WHERE gm.intake_slots.state='missing'",
-            &[&self.id,&d.turn,&d.part.key(),&source,&d.native,&d.observed]).await?;
-        Ok(())
+            &[&self.id,&d.turn,&d.part.key(),&source,&d.native,&d.observed,&prompt_key]).await?;
+        Ok(source)
     }
 
     async fn match_existing(
@@ -361,25 +400,43 @@ impl Session<'_> {
         tx: &Transaction<'_>,
         turn: &str,
         part: Part,
+        native_prompt: Option<&str>,
         at: DateTime<Utc>,
     ) -> Result<()> {
-        let whole_turn = part == Part::Prompt;
-        let changed = tx
-            .execute(
-                "UPDATE gm.origins o SET revoked_at=clock_timestamp()
-             FROM gm.intake_slots s
-             WHERE s.session_id=$1 AND s.turn_id=$2 AND ($3 OR s.part='answer')
-               AND o.project=$4 AND o.source_id=s.source_id AND o.revoked_at IS NULL",
-                &[&self.id, &turn, &whole_turn, &self.project],
+        if let Some(id) = native_prompt {
+            // Record a separate, text-free exclusion when a different input
+            // was already admitted on this turn. A replay reuses the marker.
+            tx.execute(
+                "INSERT INTO gm.intake_slots(session_id,turn_id,part,state,
+                    native_id,prompt_key,observed_at)
+                 SELECT $1,$2,'prompt','filtered',$3,$3,$4 WHERE EXISTS (
+                   SELECT FROM gm.intake_slots WHERE session_id=$1 AND turn_id=$2
+                     AND part='prompt' AND prompt_key='' AND native_id<>$3)
+                 ON CONFLICT (session_id,turn_id,part,prompt_key) DO NOTHING",
+                &[&self.id, &turn, &id, &at],
             )
             .await?;
-        tx.execute(
-            "UPDATE gm.intake_slots SET state='filtered',conflict_since=NULL
-             WHERE session_id=$1 AND turn_id=$2 AND ($3 OR part='answer')
-               AND state IN ('stored','forgotten','missing')",
-            &[&self.id, &turn, &whole_turn],
-        )
-        .await?;
+        }
+        let changed = tx
+            .execute(
+                "WITH affected AS (
+                UPDATE gm.intake_slots SET state='filtered',conflict_since=NULL
+                 WHERE session_id=$1 AND turn_id=$2 AND state IN ('stored','forgotten','missing')
+                   AND (part='answer' OR ($3 AND
+                        ($4::text IS NULL OR native_id IS NULL OR native_id=$4)))
+                 RETURNING source_id
+             )
+             UPDATE gm.origins o SET revoked_at=clock_timestamp() FROM affected
+             WHERE o.project=$5 AND o.source_id=affected.source_id AND o.revoked_at IS NULL",
+                &[
+                    &self.id,
+                    &turn,
+                    &(part == Part::Prompt),
+                    &native_prompt,
+                    &self.project,
+                ],
+            )
+            .await?;
         if changed > 0 {
             crate::graph::refresh(tx, self.project).await?;
         }
@@ -450,6 +507,7 @@ mod tests {
                             observed: at,
                         },
                         &id,
+                        "",
                     )
                     .await?;
             }

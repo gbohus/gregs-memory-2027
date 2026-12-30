@@ -2,7 +2,7 @@
 //! Only the follower reads the files and runs the worker.
 use anyhow::{Context, Result, ensure};
 use greg_memory::{
-    intake::{Action, Session},
+    intake::{Action, MAX_SNAPSHOT, Session},
     model::{Lens, Snapshot, Status},
     store::{Store, valid_id},
 };
@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::{sleep, timeout};
+use tokio_postgres::{Config, NoTls};
 use uuid::Uuid;
 
 const AT: &str = "2027-01-07T12:00:00Z";
@@ -129,7 +130,7 @@ async fn a_fresh_follower_recovers_a_partial_change_once_and_keeps_personal_text
         .parent()
         .context("Missing lab directory")?
         .join("rehearsals");
-    let dir = home.join(database);
+    let dir = home.join(&database);
     for path in [&home, &dir] {
         if !path.try_exists()? {
             fs::DirBuilder::new().mode(0o700).create(path)?;
@@ -167,6 +168,15 @@ async fn a_fresh_follower_recovers_a_partial_change_once_and_keeps_personal_text
     );
     assert!(!serde_json::to_string(&atlas)?.contains("SlateDB"));
 
+    // Cross the stdin snapshot limit with individually small, ignored records.
+    // A restart must still recover the split decision exactly once.
+    let log = json!({"type":"response_item","payload":{
+        "type":"function_call_output","output":"x".repeat(48 * 1024)
+    }})
+    .to_string();
+    for _ in 0..=MAX_SNAPSHOT / log.len() {
+        writeln!(first.file, "{log}")?;
+    }
     // No signal warns the reader about the partial line. It must notice the append itself.
     let change = prompt(2, CHANGE);
     let (start, end) = change.split_at(change.find("JuniperDB").unwrap() + 4);
@@ -233,6 +243,39 @@ async fn a_fresh_follower_recovers_a_partial_change_once_and_keeps_personal_text
         .write_all(prompt(2, "We changed the database to OceanDB.").as_bytes())?;
     let repaired = restarted.wait(&db, &private_scope, 2, false).await?;
     assert_eq!(repaired.answers[0].value.as_deref(), Some("OceanDB"));
+
+    // A complete change can be waiting on storage with no advance signal.
+    // Freeze the insert while permitting a fresh reader to check the old answer.
+    let (mut client, connection) = Config::new()
+        .host_path(&socket)
+        .port(env::var("GM_PORT")?.parse()?)
+        .dbname(&database)
+        .user("gm_local")
+        .connect(NoTls)
+        .await?;
+    tokio::spawn(connection);
+    let gate = client.transaction().await?;
+    gate.batch_execute("LOCK TABLE gm.sources IN SHARE MODE")
+        .await?;
+    personal.file.write_all(prompt(3, CHANGE).as_bytes())?;
+    let blocked = timeout(Duration::from_secs(3), async {
+        let waiting = "SELECT FROM pg_locks WHERE relation='gm.sources'::regclass
+                       AND mode='RowExclusiveLock' AND NOT granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+        while gate.query_opt(waiting, &[]).await?.is_none() {
+            sleep(Duration::from_millis(40)).await;
+        }
+        db.recall(&private_scope, Lens::default()).await
+    })
+    .await
+    .context("Waiting for the follower to reach the blocked insert")??;
+    assert!(
+        blocked.awaiting_transcript && blocked.answers.is_empty() && blocked.summary.is_empty()
+    );
+    assert_eq!(blocked.evidence, repaired.evidence);
+    gate.rollback().await?;
+    let delivered = restarted.wait(&db, &private_scope, 3, false).await?;
+    assert_eq!(delivered.answers[0].value.as_deref(), Some("JuniperDB"));
     drop((restarted, personal, second, first));
     fs::remove_dir(dir)?;
     Ok(())

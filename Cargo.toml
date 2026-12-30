@@ -25,6 +25,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
-tokio = { version = "1", features = ["macros","rt-multi-thread","signal","sync","time","net","io-std","io-util"] }
+tokio = { version = "1", features = ["macros","rt-multi-thread","signal","sync","time","net","io-std","io-util","fs"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4","with-serde_json-1"] }
 uuid = { version = "1", features = ["v4","serde"] }

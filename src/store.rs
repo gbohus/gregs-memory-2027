@@ -612,6 +612,10 @@ pub(crate) async fn snapshot(
     let rows = db
         .query(
             "SELECT e.*,loc.location,slot.identity_known_on,slot.time_known_on,
+                EXISTS(SELECT FROM gm.intake_slots skipped
+                       WHERE skipped.session_id=slot.session_id AND skipped.turn_id=slot.turn_id
+                         AND skipped.part='prompt' AND skipped.state='filtered'
+                         AND ($2::date IS NULL OR skipped.observed_at::date <= $2)) AS incomplete_turn,
                 COALESCE((SELECT jsonb_agg(r.location ORDER BY r.observed_on, r.location)
                      FROM gm.locations r WHERE (r.project,r.source_id,r.revision)=(e.project,e.source_id,e.revision)
                      AND ($2::date IS NULL OR r.observed_on <= $2)
@@ -635,7 +639,11 @@ pub(crate) async fn snapshot(
         .await?;
     let (mut pending, mut failed) = (0, 0);
     let mut evidence = Vec::new();
+    let mut incomplete = HashSet::new();
     for row in rows {
+        if row.try_get::<_, bool>("incomplete_turn")? {
+            incomplete.insert(row.try_get::<_, String>("source_id")?);
+        }
         if row
             .try_get::<_, Option<i32>>("extractor_version")?
             .is_some_and(|v| v != EXTRACTOR)
@@ -666,7 +674,17 @@ pub(crate) async fn snapshot(
     let (answers, superseded_keys) =
         if pending + failed == 0 && !awaiting_transcript && !evidence.is_empty() {
             let endings = crate::graph::endings(db, project, &lens).await?;
-            resolve_visible(&evidence, &lens, &endings)
+            let (mut current, superseded) = resolve_visible(&evidence, &lens, &endings);
+            // A filtered follow-up might have changed what the user meant.
+            // Keep the earlier evidence available without presenting this turn
+            // as settled or reviving a superseded alternative.
+            current.retain(|answer| {
+                !answer
+                    .citations
+                    .iter()
+                    .any(|c| incomplete.contains(&c.source_id))
+            });
+            (current, superseded)
         } else {
             (Vec::new(), Vec::new())
         };

@@ -8,12 +8,13 @@ mod privacy;
 mod transcript;
 
 use crate::store::{Store, valid_id};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 pub use follow::follow_fixtures;
 pub(crate) use privacy::permitted as permits_text;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tokio_postgres::Transaction;
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +43,10 @@ enum Event {
     Missing {
         turn: String,
         part: Part,
+    },
+    ExcludedPrompt {
+        turn: String,
+        native_id: String,
     },
     Excluded {
         turn: String,
@@ -112,6 +117,39 @@ struct Cursor {
     resume_after: Option<DateTime<Utc>>,
 }
 
+async fn hash_prefix(
+    input: &mut (impl AsyncBufRead + Unpin),
+    mut remaining: usize,
+) -> Result<Sha256> {
+    let mut digest = Sha256::new();
+    while remaining > 0 {
+        let bytes = input.fill_buf().await?;
+        let n = remaining.min(bytes.len());
+        ensure!(n > 0, "Transcript was shortened");
+        digest.update(&bytes[..n]);
+        input.consume(n);
+        remaining -= n;
+    }
+    Ok(digest)
+}
+
+// Keep at most one bounded record in memory. Stop at the observed file
+// length even if the writer keeps appending as we read.
+async fn read_record(
+    input: &mut (impl AsyncBufRead + Unpin),
+    remaining: usize,
+    chunk: &mut Vec<u8>,
+) -> Result<()> {
+    chunk.clear();
+    let n = input
+        .take(remaining.min(MAX_SNAPSHOT + 1) as u64)
+        .read_until(b'\n', chunk)
+        .await?;
+    ensure!(n > 0, "Transcript was shortened");
+    ensure!(n <= MAX_SNAPSHOT, "Transcript record exceeds the lab limit");
+    Ok(())
+}
+
 impl Session<'_> {
     fn cwd(&self) -> &'static str {
         if self.projectless {
@@ -127,7 +165,7 @@ impl Session<'_> {
                 || matches!(action, Action::Status | Action::Forget(_)),
             "Native checkpoints are maintained by the isolated fixture reader"
         );
-        self.apply_source(db, action, None).await
+        self.apply_source(db, action, None, None).await
     }
 
     async fn apply_source(
@@ -135,6 +173,7 @@ impl Session<'_> {
         db: &Store,
         action: Action<'_>,
         exec: Option<ExecFixture<'_>>,
+        mut file: Option<follow::Fixture>,
     ) -> Result<Status> {
         valid_id(self.project)?;
         valid_id(self.id)?;
@@ -179,6 +218,30 @@ impl Session<'_> {
                 );
             }
         }
+        // Once a verified file has an unread suffix, another client must not
+        // be told that the previous answer is current while we scan or wait
+        // on a write. Publish only the gap. A crash leaves a recoverable hold.
+        let tx = if let (Some(file), Action::Follow(_, at)) = (&file, action) {
+            let len = i64::try_from(file.len())?;
+            tx.execute(
+                "UPDATE gm.intake_sessions SET partial=true,
+                     partial_since=COALESCE(partial_since,$4),hook_mode='signal'
+                 WHERE session_id=$1 AND project=$2 AND projectless=$3
+                   AND cursor_bytes<$5 AND NOT partial",
+                &[
+                    &self.id,
+                    &self.project,
+                    &self.projectless,
+                    &at.date_naive(),
+                    &len,
+                ],
+            )
+            .await?;
+            tx.commit().await?;
+            client.transaction().await?
+        } else {
+            tx
+        };
         // Serialize only this session. A message, exclusion and cursor commit
         // together. Failure rolls back the entire input batch.
         let row = tx.query_opt("SELECT cursor_bytes,prefix_digest,active_turn,partial,paused,resume_after,hook_mode
@@ -216,6 +279,7 @@ impl Session<'_> {
             hook_mode = Some("signal".into());
         }
         tx.batch_execute("SAVEPOINT incoming").await?;
+        let mut observed = None;
         let outcome: Result<()> = async {
             match action {
                 Action::Hook(bytes, at) | Action::Signal(bytes, at) => {
@@ -225,7 +289,27 @@ impl Session<'_> {
                 Action::Sync(bytes, at) | Action::Follow(bytes, at) | Action::Resume(bytes, at) => {
                     let resuming = matches!(action, Action::Resume(..));
                     ensure!(!resuming || state.paused, "The session is not paused");
-                    self.reconcile(&tx, &mut state, bytes, at, exec).await?;
+                    if let Some(file) = &mut file {
+                        let len = usize::try_from(file.len())?;
+                        observed = Some(
+                            self.reconcile(&tx, &mut state, &mut file.reader, len, at, exec)
+                                .await?,
+                        );
+                    } else {
+                        ensure!(
+                            bytes.len() <= MAX_SNAPSHOT,
+                            "Snapshot exceeds the fictional lab limit"
+                        );
+                        self.reconcile(
+                            &tx,
+                            &mut state,
+                            std::io::Cursor::new(bytes),
+                            bytes.len(),
+                            at,
+                            exec,
+                        )
+                        .await?;
+                    }
                     if resuming {
                         ensure!(
                             state.offset > 0 && !state.partial,
@@ -258,7 +342,8 @@ impl Session<'_> {
                 )
                 .await?;
                 tx.commit().await?;
-            } else if matches!(action, Action::Follow(..)) {
+            } else if file.is_none() && matches!(action, Action::Follow(..)) {
+                // File scans check the failed version under lock in follow.rs.
                 // Preserve a gap without preserving any bytes of the failed batch.
                 tx.batch_execute("ROLLBACK TO SAVEPOINT incoming").await?;
                 tx.execute(
@@ -270,6 +355,13 @@ impl Session<'_> {
                 tx.commit().await?;
             }
             return Err(error);
+        }
+        // An append can leave a verified checkpoint. Keep answers withheld
+        // until the next scan consumes the additional bytes.
+        if let Some(file) = &mut file {
+            state.partial |= file
+                .verify_append(observed.context("Missing transcript digest")?)
+                .await?;
         }
         if matches!(
             action,
@@ -324,22 +416,18 @@ impl Session<'_> {
         &self,
         tx: &Transaction<'_>,
         state: &mut Cursor,
-        bytes: &[u8],
+        mut input: impl AsyncBufRead + AsyncSeek + Unpin,
+        len: usize,
         at: DateTime<Utc>,
         exec: Option<ExecFixture<'_>>,
-    ) -> Result<()> {
+    ) -> Result<Sha256> {
         let parse = |chunk: &[u8], first, turn: &mut Option<String>| match exec {
             Some(source) => exec_fixture::parse(chunk, source.id, source.cwd, first, turn),
             None => transcript::parse(chunk, self.id, self.cwd(), first, turn),
         };
         ensure!((1..=9999).contains(&at.year()), "Unsupported receipt date");
-        ensure!(
-            bytes.len() <= MAX_SNAPSHOT,
-            "Snapshot exceeds the fictional lab limit"
-        );
-        ensure!(bytes.len() >= state.offset, "Transcript was shortened");
-        let mut digest = Sha256::new();
-        digest.update(&bytes[..state.offset]);
+        ensure!(len >= state.offset, "Transcript was shortened");
+        let mut digest = hash_prefix(&mut input, state.offset).await?;
         if let Some(prior) = &state.digest {
             ensure!(
                 digest.clone().finalize().as_slice() == prior.as_slice(),
@@ -347,9 +435,10 @@ impl Session<'_> {
             );
         }
         // Re-sending just the old prefix cannot close a previously observed gap.
-        if state.partial && bytes.len() == state.offset {
-            return Ok(());
+        if state.partial && len == state.offset {
+            return Ok(digest);
         }
+        let mut chunk = Vec::new();
         // A legacy hook or repeated delivery can dispute an earlier turn.
         // Recheck only disputed messages within the verified original bytes.
         // The normal path still parses just the suffix.
@@ -367,11 +456,13 @@ impl Session<'_> {
                     turns.insert((row.try_get::<_, &str>(0)?, row.try_get::<_, &str>(1)?));
                 }
                 let mut active = None;
-                for (i, chunk) in bytes[..state.offset]
-                    .split_inclusive(|b| *b == b'\n')
-                    .enumerate()
-                {
-                    let event = parse(chunk, i == 0, &mut active)?;
+                input.rewind().await?;
+                let mut offset = 0;
+                while offset < state.offset {
+                    read_record(&mut input, state.offset - offset, &mut chunk).await?;
+                    ensure!(chunk.ends_with(b"\n"), "Invalid checkpoint boundary");
+                    let event = parse(&chunk, offset == 0, &mut active)?;
+                    offset += chunk.len();
                     if let Event::Message { turn, part, .. } = &event
                         && turns.contains(&(turn.as_str(), part.key()))
                     {
@@ -381,19 +472,25 @@ impl Session<'_> {
             }
         }
         state.partial = false;
-        for chunk in bytes[state.offset..].split_inclusive(|b| *b == b'\n') {
+        while state.offset < len {
+            read_record(&mut input, len - state.offset, &mut chunk).await?;
             if !chunk.ends_with(b"\n") {
                 state.partial = true;
                 break;
             }
-            let event = parse(chunk, state.offset == 0, &mut state.active_turn)?;
+            let event = parse(&chunk, state.offset == 0, &mut state.active_turn)?;
             self.apply_event(tx, state, event, at).await?;
-            digest.update(chunk);
+            digest.update(&chunk);
             state.offset += chunk.len();
         }
         if state.offset > 0 {
-            state.digest = Some(digest.finalize().to_vec());
+            state.digest = Some(digest.clone().finalize().to_vec());
         }
-        Ok(())
+        // The durable cursor covers whole records. The file comparison
+        // also covers a partial last record, without retaining its text.
+        if state.partial {
+            digest.update(&chunk);
+        }
+        Ok(digest)
     }
 }

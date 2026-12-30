@@ -65,6 +65,7 @@ struct Header {
 // Read only the routing fields of tool results, notifications and context.
 #[derive(Deserialize)]
 struct Marker {
+    id: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
     role: Option<String>,
@@ -150,8 +151,10 @@ pub(super) fn parse(
                 && Uuid::try_parse(session).is_ok()
                 && p.id == session
                 && p.session_id == session
-                && p.originator == "codex_exec"
-                && p.source == "exec"
+                && matches!(
+                    (p.originator.as_str(), p.source.as_str()),
+                    ("codex_exec", "exec") | ("memory_steer_fixture", "vscode")
+                )
                 && p.thread_source == "user"
                 && p.model_provider == "fixture"
                 && !cwd.is_empty()
@@ -228,8 +231,37 @@ pub(super) fn parse(
     if part == Part::Answer {
         *active_turn = None;
     }
-    let Ok(Line { payload: m, .. }) = serde_json::from_slice::<Line<Message>>(raw) else {
+    let Some(source) = line
+        .metadata
+        .filter(|history| !history.client_authored)
+        .and_then(|history| history.retained_source)
+    else {
         return Ok(Event::Excluded { turn, part });
+    };
+    if !source.complete
+        || source.id.turn_id != turn
+        || Some(&source.id.message_id) != p.id.as_ref()
+        || Some(&source.id.role) != p.role.as_ref()
+        || [&source.revision, &source.id.message_id]
+            .into_iter()
+            .any(|id| valid_id(id).is_err() || !super::privacy::permitted(id))
+    {
+        return Ok(Event::Excluded { turn, part });
+    }
+    // A verified ID may distinguish a separate, excluded follow-up even
+    // when the payload is ineligible (for example, an attachment).
+    let excluded = || match part {
+        Part::Prompt => Event::ExcludedPrompt {
+            turn: turn.clone(),
+            native_id: source.id.message_id.clone(),
+        },
+        Part::Answer => Event::Excluded {
+            turn: turn.clone(),
+            part,
+        },
+    };
+    let Ok(Line { payload: m, .. }) = serde_json::from_slice::<Line<Message>>(raw) else {
+        return Ok(excluded());
     };
     let [piece] = m.content;
     let accepted = match part {
@@ -252,25 +284,9 @@ pub(super) fn parse(
                 && piece.annotations.is_some()
         }
     };
-    let Some(source) = line
-        .metadata
-        .filter(|history| !history.client_authored)
-        .and_then(|history| history.retained_source)
-    else {
-        return Ok(Event::Excluded { turn, part });
-    };
-    if !accepted
-        || raw.len() > MAX_EVENT
-        || !source.complete
-        || source.id.turn_id != turn
-        || source.id.message_id != m.id
-        || Some(&source.id.role) != p.role.as_ref()
-        || valid_id(&source.revision).is_err()
-        || !super::privacy::permitted(&source.revision)
-    {
-        return Ok(Event::Excluded { turn, part });
+    if !accepted || raw.len() > MAX_EVENT {
+        return Ok(excluded());
     }
-    valid_id(&m.id)?;
     if piece.text.trim().is_empty() {
         return Ok(Event::Missing { turn, part });
     }

@@ -18,8 +18,8 @@ CREATE INDEX IF NOT EXISTS intake_project ON gm.intake_sessions(project);
 ALTER TABLE gm.intake_sessions ADD COLUMN IF NOT EXISTS hook_mode text
     CHECK (hook_mode IN ('hook','signal'));
 
--- One prompt or final reply per turn. A transcript can fill in the native
--- ID missing from a hook. Tombstones have no text and survive late retries.
+-- A turn starts with one prompt and has at most one final reply. A verified
+-- follow-up may share the turn. Exclusions have no text and survive retries.
 CREATE TABLE IF NOT EXISTS gm.intake_slots (
     session_id text NOT NULL REFERENCES gm.intake_sessions,
     turn_id text NOT NULL,
@@ -32,7 +32,25 @@ CREATE TABLE IF NOT EXISTS gm.intake_slots (
     time_known_on date,
     conflict_since date,
     observed_at timestamptz NOT NULL,
-    PRIMARY KEY(session_id,turn_id,part),
+    prompt_key text NOT NULL DEFAULT '' CHECK (prompt_key='' OR
+        (part='prompt' AND native_id IS NOT NULL AND prompt_key=native_id)),
+    PRIMARY KEY(session_id,turn_id,part,prompt_key),
     UNIQUE(session_id,native_id),
     CHECK ((source_id IS NOT NULL) = (state IN ('stored','forgotten')))
 );
+
+-- Keep the original slot (also used by signals without a message ID) and
+-- all of its receipts. Only additional, individually identified prompts
+-- need a nonempty key.
+DO $upgrade$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='gm.intake_slots'::regclass
+                   AND attname='prompt_key' AND NOT attisdropped) THEN
+        ALTER TABLE gm.intake_slots
+            ADD COLUMN prompt_key text NOT NULL DEFAULT '' CHECK (prompt_key='' OR
+                (part='prompt' AND native_id IS NOT NULL AND prompt_key=native_id)),
+            DROP CONSTRAINT intake_slots_pkey,
+            ADD PRIMARY KEY (session_id,turn_id,part,prompt_key);
+    END IF;
+END
+$upgrade$;

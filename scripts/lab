@@ -278,7 +278,7 @@ def launch_mcp(args, database):
                    WHERE table_schema='gm' AND (table_name,column_name) IN (
                        ('tasks','excluded_prompts'), ('intake_sessions','hook_mode'),
                        ('intake_slots','conflict_since'), ('origins','forgotten_at'),
-                       ('claim_history','endings'))) = 5
+                       ('claim_history','endings'), ('intake_slots','prompt_key'))) = 6
             FROM gm.schema_version
         """, database).strip() == b"t"
     except subprocess.CalledProcessError:

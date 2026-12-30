@@ -44,7 +44,7 @@ If two accounts disagree, check their sources and continue independent work. Hol
 
 ## Forget, revisit and restore
 
-**Never delete an accepted memory.** Forget removes the source from ordinary recall and from the decisions that can authorize a next step. For a simulated conversation the prompt and final reply move together. In the optional viewer, choose **Search history** to revisit a topic, then **Inspect to restore** to work in the correct project.
+**Never delete an accepted memory.** Forget removes the source from ordinary recall and from the decisions that can authorize a next step. For a simulated conversation all prompts in one turn and its final reply move together. In the optional viewer, choose **Search history** to revisit a topic, then **Inspect to restore** to work in the correct project.
 
 ```sh
 ./scripts/lab gm forget --project "$project" --source-id msg_u02
@@ -81,11 +81,15 @@ With the lab running, use `python3 -B scripts/rehearse.py`. It creates two dispo
 | The full transcript arrives twice | One new source waits for processing. |
 | A worker drains the queue | Riley switched to JuniperDB. Recheck the plan before preparing the schema. The forgotten turn stays out of ordinary answers. |
 
-## Recover a change recorded by Codex while memory was offline
+## Recover changes from native Codex conversations
 
-On the lab Mac, start PostgreSQL and build the current binary with `./scripts/lab gm init`. Then run `python3 -B scripts/rehearse_codex.py`. The rehearsal uses the Codex CLI bundled with the macOS app. It creates a private, temporary Codex profile and a disposable database. A local loopback service supplies fixed fictional assistant replies. Codex itself records the dialogue. The exercise leaves ordinary profiles and conversations alone.
+On the lab Mac, start PostgreSQL and build the current binary with `./scripts/lab gm init`. Then run `python3 -B scripts/rehearse_codex.py`. The rehearsal uses the Codex CLI bundled with the macOS app. Each exercise gets a fresh private Codex profile and a disposable database. A local loopback service supplies fixed fictional assistant replies. Codex itself records the dialogue. The exercise leaves ordinary profiles and conversations alone.
 
-The Rust follower reads the first conversation, then stops. Codex resumes the same conversation and records an explicit database change while the follower is offline. After restart a fresh MCP reader must find AspenDB, retain the earlier WillowDB evidence and follow its replacement link. The user decision and assistant suggestion stay distinct. All four source messages keep their original session, turn, message, timestamp and native revision. The profile and test database are removed on exit.
+The Rust follower reads the first conversation, then stops. Codex resumes the same conversation and records an explicit database change while the follower is offline. After restart a fresh MCP reader must find AspenDB, retain the earlier WillowDB evidence and follow its replacement link. The user decision and assistant suggestion stay distinct. All four source messages keep their original session, turn, message, timestamp and native revision.
+
+In the second exercise the Codex app server accepts a follow-up while the first request is still running. Both user messages share one turn. Distinct message IDs keep the original GraniteDB decision, the switch to NorthDB and the final reply separate. Forgetting via the follow-up covers all three messages. Restarting leaves them dormant. Restoring via the reply brings back NorthDB and the replacement link.
+
+The third exercise replays a native follow-up with a fictional password while the first prompt is dormant. Restore brings back the original evidence. The sensitive prompt and dependent reply stay out of storage. The earlier choice cannot serve as a current answer from this incomplete turn. Each temporary profile and database is removed on exit.
 
 The first implementation treated a same-day switch as a conflict. For database, language and engine choices, an explicit change or final decision can supersede earlier choices when the same lead's original timestamps in one conversation establish the order. Missing times, ties or conflicting speakers cannot settle it by arrival order. Reading an earlier choice after the replacement becomes inaccessible cannot make it current again.
 
@@ -110,8 +114,8 @@ To put the small fictional Atlas example in the running lab, use the following c
 
 - `intake hook` accepts one synthetic UserPromptSubmit, Stop or Interrupt envelope on standard input. It ignores the supplied transcript path. An optional `--hook-output` returns an empty JSON object on success so receipts stay out of the conversation. A normal receipt reports counts after the transaction commits. A worker wakes on a PostgreSQL notification and also checks every three seconds while idle.
 - `sync` takes the complete synthetic transcript on standard input. It verifies the previously accepted prefix and processes new complete lines. A partial record, missing prompt or disputed delivery holds current conclusions. A matching original can resolve a dispute. A new ID never counts as permission to switch projects. The example uses `/demo/Atlas`. The `--no-project` variant uses `/demo/Personal` and a separate reading scope for each conversation.
-- Use a `sim-` project and `fiction-` session for every intake operation. Supply a fictional UTC receipt time with `--at` for signal, hook, sync and resume. `pause` skips new material. `resume` needs a complete snapshot to skip the paused interval. Late hooks without an original timestamp must wait for the transcript. The lab limits snapshots to 8 MiB and dialogue records to 64 KiB. It can skip larger recognized tool results without storing them. Each admitted message is limited to 8,000 UTF-8 bytes.
-- `intake forget --source-id ID` parks both sides of a simulated turn. Replaying the transcript cannot restore them. A newly discovered exclusion permanently hides the affected source and any dependent reply from the reader, while keeping the original admitted record. A never-admitted message leaves no stored text.
+- Use a `sim-` project and `fiction-` session for every intake operation. Supply a fictional UTC receipt time with `--at` for signal, hook, sync and resume. `pause` skips new material. `resume` needs a complete snapshot to skip the paused interval. Late hooks without an original timestamp must wait for the transcript. The limit is 8 MiB for a standard input snapshot or one record in a watched file. The watcher streams longer files and holds current answers while it checks new material. It verifies the old bytes even if the file grew during the scan. Dialogue records are limited to 64 KiB. Larger recognized tool results can be skipped without storing them. Each admitted message is limited to 8,000 UTF-8 bytes.
+- `intake forget --source-id ID` parks all admitted prompts and the reply in a simulated turn. A screened follow-up arriving during that interval stays dormant too. Replaying the transcript cannot restore them. A newly discovered exclusion permanently hides the affected source and any dependent reply from the reader, while keeping the original admitted record. A never-admitted message leaves no stored text.
 
 ## Browse PostgreSQL on this Mac
 

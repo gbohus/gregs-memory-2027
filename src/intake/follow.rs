@@ -1,18 +1,19 @@
 //! Scratch-only automatic replay. There is no user-supplied path or Codex home
 //! discovery. Only this test database's private synthetic folder is eligible.
-use super::{Action, ExecFixture, MAX_EVENT, MAX_SNAPSHOT, Session, exec_fixture, transcript};
+use super::{Action, ExecFixture, MAX_EVENT, Session, exec_fixture, transcript};
 use crate::store::{Store, valid_id};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File, Metadata},
-    io::Read,
+    io::{BufRead, BufReader, Read, Seek},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::task::spawn_blocking;
+use tokio::{io::AsyncSeekExt, task::spawn_blocking};
 
 fn folder(socket: &str, database: &str) -> Result<PathBuf> {
     valid_id(database)?;
@@ -136,7 +137,53 @@ fn list(path: &Path) -> Result<HashMap<String, (PathBuf, Stamp)>> {
     Ok(found)
 }
 
-fn read(root: &Path, path: &Path, expected: Stamp) -> Result<Vec<u8>> {
+pub(super) struct Fixture {
+    pub(super) reader: tokio::io::BufReader<tokio::fs::File>,
+    path: PathBuf,
+    expected: Stamp,
+}
+
+fn check_version(meta: &Metadata, prior: Stamp) -> Result<Stamp> {
+    let next = stamp(meta);
+    ensure!(
+        meta.is_file()
+            && meta.nlink() == 1
+            && (next == prior || (next.0 == prior.0 && next.1 == prior.1 && next.2 > prior.2)),
+        "Fixture changed while reading"
+    );
+    Ok(next)
+}
+
+impl Fixture {
+    pub(super) fn len(&self) -> u64 {
+        self.expected.2
+    }
+
+    async fn version(&self, prior: Stamp) -> Result<Stamp> {
+        let file = check_version(&self.reader.get_ref().metadata().await?, prior)?;
+        check_version(&tokio::fs::symlink_metadata(&self.path).await?, file)
+    }
+
+    pub(super) async fn verify_append(&mut self, observed: Sha256) -> Result<bool> {
+        let latest = self.version(self.expected).await?;
+        if latest == self.expected {
+            return Ok(false);
+        }
+        // Size alone cannot distinguish a pure append from an edit plus an
+        // append. Re-read exactly the observed bytes on the same descriptor.
+        let len = usize::try_from(self.len())?;
+        self.reader.rewind().await?;
+        let checked = super::hash_prefix(&mut self.reader, len).await?;
+        ensure!(
+            checked.finalize() == observed.finalize(),
+            "Fixture prefix changed during scan"
+        );
+        self.version(latest).await?;
+        Ok(true)
+    }
+}
+
+fn open(root: &Path, path: PathBuf, expected: Stamp) -> Result<(Fixture, Vec<u8>)> {
     private_tree(root)?;
     for parent in path.ancestors().skip(1).take_while(|p| *p != root) {
         let meta = parent.symlink_metadata()?;
@@ -145,32 +192,36 @@ fn read(root: &Path, path: &Path, expected: Stamp) -> Result<Vec<u8>> {
             "Expected private fixture directories"
         );
     }
-    let file = File::open(path)?;
-    let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.nlink() == 1 && stamp(&meta) == expected,
-        "Fixture changed before reading"
-    );
-    let mut bytes = Vec::new();
-    (&file)
-        .take(MAX_SNAPSHOT as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        stamp(&file.metadata()?) == expected,
-        "Fixture changed while reading"
-    );
-    Ok(bytes)
-}
-
-async fn ingest(db: &Store, root: &Path, id: &str, bytes: &[u8], at: DateTime<Utc>) -> Result<()> {
-    let header = bytes
-        .split_inclusive(|b| *b == b'\n')
-        .next()
-        .context("Empty fixture")?;
+    let mut file = File::open(&path)?;
+    check_version(&file.metadata()?, expected)?;
+    // Scope comes from the header. Reconciliation reads the same descriptor
+    // from byte zero and verifies its checkpoint under the session lock.
+    let mut header = Vec::new();
+    BufReader::new((&file).take(MAX_EVENT as u64 + 1)).read_until(b'\n', &mut header)?;
     ensure!(
         header.ends_with(b"\n") && header.len() <= MAX_EVENT,
         "Incomplete fixture header"
     );
+    file.rewind()?;
+    let reader = tokio::io::BufReader::with_capacity(MAX_EVENT, tokio::fs::File::from_std(file));
+    Ok((
+        Fixture {
+            reader,
+            path,
+            expected,
+        },
+        header,
+    ))
+}
+
+async fn ingest(
+    db: &Store,
+    root: &Path,
+    id: &str,
+    file: Fixture,
+    header: &[u8],
+    at: DateTime<Utc>,
+) -> Result<()> {
     // Validate the envelope before deriving a reading scope. Never trust
     // cwd as an input path or a user-supplied project name.
     if let Some(uuid) = id.strip_prefix("fiction-exec-") {
@@ -185,8 +236,9 @@ async fn ingest(db: &Store, root: &Path, id: &str, bytes: &[u8], at: DateTime<Ut
         session
             .apply_source(
                 db,
-                Action::Follow(bytes, at),
+                Action::Follow(header, at),
                 Some(ExecFixture { id: uuid, cwd }),
+                Some(file),
             )
             .await?;
         return Ok(());
@@ -201,7 +253,43 @@ async fn ingest(db: &Store, root: &Path, id: &str, bytes: &[u8], at: DateTime<Ut
         projectless,
         project: if projectless { &personal } else { "sim-atlas" },
     };
-    session.apply(db, Action::Follow(bytes, at)).await?;
+    session
+        .apply_source(db, Action::Follow(header, at), None, Some(file))
+        .await?;
+    Ok(())
+}
+
+// Even a malformed header can identify a previously bound conversation by
+// filename. An older follower must never reopen a gap after another follower
+// has already accepted the repaired or longer file.
+async fn hold_failed_version(
+    db: &Store,
+    id: &str,
+    path: &Path,
+    observed: Stamp,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    let mut client = db.client().await?;
+    let tx = client.transaction().await?;
+    let bound = tx
+        .query_opt(
+            "SELECT 1 FROM gm.intake_sessions WHERE session_id=$1
+         AND hook_mode IN ('hook','signal') AND NOT partial FOR UPDATE",
+            &[&id],
+        )
+        .await?;
+    if bound.is_some()
+        && !tokio::fs::symlink_metadata(path)
+            .await
+            .is_ok_and(|meta| stamp(&meta) != observed)
+    {
+        tx.execute(
+            "UPDATE gm.intake_sessions SET partial=true, partial_since=$2 WHERE session_id=$1",
+            &[&id, &at.date_naive()],
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -216,29 +304,19 @@ async fn scan(db: &Store, root: PathBuf, fixed: Option<DateTime<Utc>>) -> Result
         for (id, (path, info)) in files {
             if previous.get(&id) != Some(&info) {
                 let base = root.clone();
-                let read_result = spawn_blocking(move || read(&base, &path, info)).await?;
-                // The receipt time follows the read, including after a restart.
+                let candidate = path.clone();
+                let read_result = spawn_blocking(move || open(&base, candidate, info)).await?;
+                // Observe this file version on each scan, including after a restart.
                 let at = fixed.unwrap_or_else(Utc::now);
                 let result = match read_result {
-                    Ok(bytes) => ingest(db, &root, &id, &bytes, at).await,
+                    Ok((file, header)) => ingest(db, &root, &id, file, &header, at).await,
                     Err(error) => Err(error),
                 };
                 if result.is_err() {
                     // A broken conversation cannot block unrelated files. Retry
                     // transient failures and never print the rejected data.
                     failed = true;
-                    // Even when the header no longer parses, the filename
-                    // identifies a previously bound session in this database.
-                    // Only hold that existing session, never rebind a source.
-                    if let Ok(client) = db.client().await {
-                        let _ = client
-                            .execute(
-                                "UPDATE gm.intake_sessions SET partial=true, partial_since=$2
-                             WHERE session_id=$1 AND hook_mode IN ('hook','signal') AND NOT partial",
-                                &[&id, &at.date_naive()],
-                            )
-                            .await;
-                    }
+                    let _ = hold_failed_version(db, &id, &path, info, at).await;
                     continue;
                 }
             }
