@@ -1,8 +1,8 @@
 //! A deterministic projection of the permitted evidence for one project.
 //! The caller supplies only the latest visible revision per source. No answers are cached.
 use crate::model::{
-    Answer, Citation, Claim, ClaimLink, Evidence, Kind, Lens, LinkReason, Message, Origin, Role,
-    SourceRef, Status,
+    Answer, Author, Citation, Claim, ClaimLink, Evidence, Kind, Lens, LinkReason, Message, Origin,
+    Role, SourceRef, Status,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ pub(crate) struct Endings(BTreeMap<String, Vec<(NaiveDate, Limit)>>);
 
 pub(crate) enum Limit {
     Change(Option<Box<Origin>>),
-    ReopenedBy(String, Option<Box<Origin>>),
+    ReopenedBy(String, String, Box<Origin>),
     Corrected(String),
     MissingOriginal(String),
 }
@@ -42,11 +42,13 @@ impl Endings {
         self.effective(&f.claim.key, date)
             .any(|(day, scope)| match scope {
                 Limit::Change(origin) => f.precedes(day, origin.as_deref()),
-                Limit::ReopenedBy(speaker, origin) => {
+                Limit::ReopenedBy(speaker, source, origin) => {
                     f.status == Status::Confirmed
                         && f.message.role == Role::Lead
-                        && f.message.speaker == *speaker
-                        && f.precedes(day, origin.as_deref())
+                        && f.author().is_some_and(|author| {
+                            Some(author) == origin.author(&f.message.project, source, speaker)
+                        })
+                        && f.precedes(day, Some(origin))
                 }
                 Limit::Corrected(source) => f.message.source_id == *source,
                 Limit::MissingOriginal(_) => false,
@@ -59,11 +61,41 @@ impl Endings {
         )
     }
 
+    // A lead can name the owner. The lead's own ID tells us nothing about
+    // which Robin that is. For native messages, bind a later participant
+    // claim to an unambiguous promise by that person. Include that evidence
+    // even when a lead's assignment took precedence in the owner answer.
+    fn owner_evidence(&self, owners: &[Fact], owner: Answer, f: &Fact) -> Option<Vec<Citation>> {
+        if owner.status != Status::Confirmed || owner.value.as_ref() != Some(&f.message.speaker) {
+            return None;
+        }
+        let mut citations = owner.citations;
+        let mut matched = false;
+        for o in owners.iter().filter(|o| {
+            o.status == Status::Confirmed
+                && o.claim.kind == Kind::Commitment
+                && o.date <= f.date
+                && o.message.speaker == f.message.speaker
+                && !self.ended(o, Some(f.date))
+        }) {
+            // A promise and its date in the very same message are one account.
+            if o.message != f.message && !o.same_author(f) {
+                return None;
+            }
+            if !matched && !citations.iter().any(|c| c.source_id == o.message.source_id) {
+                citations.extend_from_slice(&o.citations);
+            }
+            matched = true;
+        }
+        if !matched && !matches!(f.author(), Some(Author::Local(_))) {
+            return None;
+        }
+        Some(citations)
+    }
+
     fn can_commit(&self, owners: &[Fact], f: &Fact) -> bool {
         match answer(owners, Some(f.date), self) {
-            Some(a) => {
-                a.status == Status::Confirmed && a.value.as_ref() == Some(&f.message.speaker)
-            }
+            Some(a) => self.owner_evidence(owners, a, f).is_some(),
             None => self
                 .effective("migration.owner", Some(f.date))
                 .next()
@@ -138,6 +170,15 @@ impl<'a> Fact<'a> {
         }
     }
 
+    fn author(&self) -> Option<Author<'a>> {
+        let m = self.message;
+        self.origin.author(&m.project, &m.source_id, &m.speaker)
+    }
+
+    fn same_author(&self, other: &Fact) -> bool {
+        self.author().is_some_and(|a| Some(a) == other.author())
+    }
+
     // A native message time orders statements in one conversation. It
     // cannot date a retroactive decision or identify an unknown author.
     fn can_order_with(&self, other: &Origin) -> bool {
@@ -201,7 +242,8 @@ fn order_choices(facts: &mut [Fact]) {
 
 /// Resolve an implicit reference only against a prior, unambiguous account by the
 /// same person in this key. Source IDs break presentation ties, never factual ties.
-fn antecedent(history: &[Fact], message: &Message) -> Option<usize> {
+fn antecedent(history: &[Fact], later: &Fact) -> Option<usize> {
+    let message = later.message;
     let mut latest = None;
     for (i, fact) in history.iter().enumerate().rev() {
         if fact.message.said_on >= message.said_on
@@ -209,7 +251,7 @@ fn antecedent(history: &[Fact], message: &Message) -> Option<usize> {
             || fact.corrected_on.is_some_and(|d| d < message.said_on)
             || fact.status != Status::Confirmed
             || fact.message.role != message.role
-            || fact.message.speaker != message.speaker
+            || !fact.same_author(later)
         {
             continue;
         }
@@ -257,7 +299,7 @@ fn history<'a>(
                 // Never apply a correction to an inaccessible original or infer a
                 // historical date from the correction alone.
                 if !endings.missing_original(&fact)
-                    && let Some(i) = antecedent(&facts, message)
+                    && let Some(i) = antecedent(&facts, &fact)
                 {
                     let target = &mut facts[i];
                     target.corrected_on = Some(message.said_on);
@@ -273,7 +315,7 @@ fn history<'a>(
             {
                 // A participant can amend their own commitment. A handover or
                 // an unresolved dispute blocks them from setting a new deadline.
-                if let Some(i) = antecedent(&facts, message)
+                if let Some(i) = antecedent(&facts, &fact)
                     && endings.can_commit(owners, &fact)
                 {
                     fact.status = Status::Confirmed;
@@ -284,11 +326,10 @@ fn history<'a>(
                 if message.role == Role::Participant && claim.key == "migration.status" =>
             {
                 if let Some(owner) = answer(owners, Some(fact.date), endings)
-                    && owner.status == Status::Confirmed
-                    && owner.value.as_ref() == Some(&message.speaker)
+                    && let Some(proof) = endings.owner_evidence(owners, owner, &fact)
                 {
                     fact.status = Status::Confirmed;
-                    fact.citations.extend(owner.citations);
+                    fact.citations.extend(proof);
                 }
             }
             _ => {}
@@ -338,18 +379,19 @@ fn retain_active(current: &mut Vec<&Fact>) {
     // cannot. Another lead's still-live decision remains a disagreement.
     let mut reopened = BTreeMap::new();
     for fact in current.iter() {
-        if fact.message.role == Role::Lead && fact.claim.kind == Kind::Open {
-            let last = reopened
-                .entry(&fact.message.speaker)
-                .or_insert(fact.moment());
+        if fact.message.role == Role::Lead
+            && fact.claim.kind == Kind::Open
+            && let Some(author) = fact.author()
+        {
+            let last = reopened.entry(author).or_insert(fact.moment());
             *last = (*last).max(fact.moment());
         }
     }
     if !reopened.is_empty() {
         current.retain(|f| {
             f.message.role != Role::Lead
-                || reopened
-                    .get(&f.message.speaker)
+                || f.author()
+                    .and_then(|author| reopened.get(&author))
                     .is_none_or(|when| f.moment() >= *when)
         });
         if let Some(when) = current
@@ -385,7 +427,13 @@ fn answer(facts: &[Fact], as_of: Option<NaiveDate>, endings: &Endings) -> Option
         .collect();
     retain_active(&mut current);
     let first = *current.first()?;
-    let unanimous = current.iter().all(|f| equivalent(first.claim, f.claim));
+    let unanimous = current.iter().skip(1).all(|f| {
+        equivalent(first.claim, f.claim)
+            && !(first.claim.key == "migration.owner"
+                && first.claim.kind == Kind::Commitment
+                && f.claim.kind == Kind::Commitment
+                && !first.same_author(f))
+    });
     let status = if !unanimous && current.iter().any(|fact| fact.status == Status::Confirmed) {
         Status::Conflict
     } else {
@@ -556,7 +604,9 @@ pub(crate) fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
                 let mut previous = timeline[start..before].to_vec();
                 retain_active(&mut previous);
                 for old in previous {
-                    link(old, target, reason);
+                    if target.message.role != Role::Participant || old.same_author(target) {
+                        link(old, target, reason);
+                    }
                 }
             }
             // Subsequent changes only replace sources in the current interval.

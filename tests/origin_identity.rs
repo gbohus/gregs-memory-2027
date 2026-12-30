@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use greg_memory::{
     codex_sample,
     intake::{Action, Session},
-    model::{Lens, Origin, Role},
+    model::{Lens, Origin, Role, Status},
     store::{LabError, Store},
 };
 use serde_json::json;
@@ -103,6 +103,61 @@ async fn validate_and_pin_source_ids_across_replays_and_revisions() -> Result<()
     assert_eq!(latest.evidence.len(), 1);
     assert_eq!(latest.evidence[0].message.revision, 2);
     assert_eq!(latest.evidence[0].origin, input.origin.unwrap());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
+async fn a_shared_display_name_cannot_transfer_authority() -> Result<()> {
+    let db = lab().await?;
+    let project = "two-robins";
+    // Both people use the same account, project, conversation and display name.
+    let a = ("first", "2027-01-04");
+    let b = ("second", "2027-01-06");
+    let promise = "I’ll migrate the app by January 8.";
+    let report = "I meant January 11 all along. I completed the migration.";
+    for (id, (actor, date), role, text) in [
+        ("choice", a, Role::Lead, "I chose FernDB as the database."),
+        ("promise", a, Role::Participant, promise),
+        ("reopen", b, Role::Lead, "We haven’t chosen a database."),
+        ("report", b, Role::Participant, report),
+    ] {
+        let mut origin = Origin::local(project, id);
+        origin.account_id = Some("studio".into());
+        origin.actor_id = Some(actor.into());
+        db.capture(serde_json::from_value(json!({
+            "request_id": id, "origin": origin, "message": {
+                "project": project, "source_id": id, "revision": 1,
+                "speaker": "Robin", "role": role, "text": text,
+                "said_on": date, "learned_on": date
+            }
+        }))?)
+        .await?;
+    }
+    db.drain().await?;
+    let view = db.recall(project, Lens::default()).await?;
+    let answer = |key: &str| view.answers.iter().find(|a| a.key == key).unwrap();
+    assert_eq!(answer("database").status, Status::Conflict);
+    assert_eq!(
+        answer("migration.deadline").value.as_deref(),
+        Some("2027-01-08")
+    );
+    assert_eq!(answer("migration.status").status, Status::Reported);
+    let trace = db
+        .trace_memory(Some(project), None, Some("promise"))
+        .await?;
+    assert_eq!(trace["matches"][0]["superseded_by"], json!([]));
+
+    for id in ["reopen", "report"] {
+        db.revoke(project, id).await?;
+    }
+    let visible = db.recall(project, Lens::default()).await?;
+    assert_eq!(visible.evidence.len(), 2);
+    for (key, value) in [("database", "FernDB"), ("migration.deadline", "2027-01-08")] {
+        assert!(visible.answers.iter().any(|a| a.key == key
+            && a.status == Status::Confirmed
+            && a.value.as_deref() == Some(value)));
+    }
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 //! receipt records a fact inside the lab, never permission for an external action.
 use crate::{
     extract::extract,
-    model::{Answer, Evidence, Kind, Lens, Message, Origin, Role, Snapshot, SourceRef, Status},
+    model::{Answer, Evidence, Kind, Lens, Message, Role, Snapshot, SourceRef, Status},
     resolve::resolve_visible,
     store::{LabError, Store, snapshot, valid_id},
 };
@@ -188,21 +188,10 @@ fn same_support(a: &Answer, before: &BTreeSet<SourceRef>, s: &Snapshot) -> bool 
         if !current.remove(&source) {
             continue;
         }
-        let origin = &e.origin;
-        // Only the built-in fictional dialogue identifies leads by name.
-        if (origin.account_id.is_none() || origin.actor_id.is_none())
-            && *origin != Origin::local(&e.message.project, &e.message.source_id)
-        {
+        let m = &e.message;
+        let Some(lead) = e.origin.author(&m.project, &m.source_id, &m.speaker) else {
             return false;
-        }
-        let lead = (
-            &e.message.speaker,
-            &origin.app,
-            &origin.account_id,
-            &origin.actor_id,
-            &origin.workspace_id,
-            &origin.project_id,
-        );
+        };
         if e.message.role != Role::Lead || authority.is_some_and(|prior| prior != lead) {
             return false;
         }

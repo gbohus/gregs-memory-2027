@@ -3,7 +3,7 @@
 use crate::{
     model::{ClaimLink, Evidence, Kind, Lens, LinkReason, Origin, SourceRef, Status},
     resolve::{Endings, Limit, supersessions},
-    store::{EXTRACTOR, LabError, Store, read_source, snapshot, valid_id},
+    store::{EXTRACTOR, LabError, Store, read_source, snapshot, valid_id, visible_origin},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -31,6 +31,60 @@ fn revision_links(before: &Evidence, after: &Evidence, links: &mut Vec<ClaimLink
             });
         }
     }
+}
+
+// Before v8 a shared display name could attach a correction or a participant's
+// change to someone else's claim. Refresh cannot rebuild withdrawn endpoints.
+// Check only author metadata, retaining both the originals and the old links.
+pub(crate) async fn retire_misattributed(tx: &Transaction<'_>) -> Result<()> {
+    let rows = tx
+        .query(
+            "SELECT c.link_id,c.project,c.from_source,c.to_source,
+                    a.speaker AS from_speaker,b.speaker AS to_speaker,
+                    x.location AS from_origin,y.location AS to_origin
+             FROM gm.claim_links c
+             JOIN gm.origins a ON (a.project,a.source_id)=(c.project,c.from_source)
+             JOIN gm.origins b ON (b.project,b.source_id)=(c.project,c.to_source)
+             LEFT JOIN gm.locations x ON (x.project,x.source_id)=(c.project,c.from_source)
+                 AND x.revision IS NULL
+             LEFT JOIN gm.locations y ON (y.project,y.source_id)=(c.project,c.to_source)
+                 AND y.revision IS NULL
+             WHERE c.retired_at IS NULL AND c.extractor_version < 8
+               AND (c.reason='correction' OR (b.role='participant' AND c.reason='change'))",
+            &[],
+        )
+        .await?;
+    let mut retire = Vec::new();
+    for row in rows {
+        let project = row.try_get("project")?;
+        let from: Option<Json<Origin>> = row.try_get("from_origin")?;
+        let to: Option<Json<Origin>> = row.try_get("to_origin")?;
+        if let (Some(Json(from)), Some(Json(to))) = (from, to)
+            && let Some(author) = from.author(
+                project,
+                row.try_get("from_source")?,
+                row.try_get("from_speaker")?,
+            )
+            && Some(author)
+                == to.author(
+                    project,
+                    row.try_get("to_source")?,
+                    row.try_get("to_speaker")?,
+                )
+        {
+            continue;
+        }
+        retire.push(row.try_get::<_, i64>("link_id")?);
+    }
+    if !retire.is_empty() {
+        tx.execute(
+            "UPDATE gm.claim_links SET retired_at=clock_timestamp()
+             WHERE retired_at IS NULL AND link_id=ANY($1)",
+            &[&retire],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
@@ -152,40 +206,48 @@ pub(crate) async fn endings(
          )
          SELECT e->>'key', COALESCE((e->>'effective_on')::date, h.said_on),
               e->>'kind', CASE WHEN e->>'kind'='open' THEN h.speaker END,
-              CASE WHEN e->>'kind' IN ('change','resolution','open')
-                     AND COALESCE((e->>'effective_on')::date, h.said_on)=h.said_on
-                     AND loc.location->>'sent_at' IS NOT NULL
-                     AND ($2::date IS NULL OR slot.time_known_on IS NULL OR slot.time_known_on <= $2)
-                   THEN loc.location END
+              loc.source_id,
+              CASE WHEN COALESCE((e->>'effective_on')::date, h.said_on)=h.said_on
+                   THEN loc.location ELSE loc.location - 'sent_at' END AS location,
+              slot.identity_known_on,slot.time_known_on
            FROM hidden h JOIN gm.claim_history c ON c.project=$1 AND
             (c.source_id,c.revision,c.extractor_version)=(h.source_id,h.revision,h.extractor_version)
            LEFT JOIN gm.locations loc ON loc.project=$1 AND loc.source_id=h.source_id AND loc.revision IS NULL
            LEFT JOIN gm.intake_slots slot ON slot.source_id=h.source_id
+              AND slot.session_id IN (loc.location->>'conversation_id', 'fiction-exec-'||(loc.location->>'conversation_id'))
            CROSS JOIN LATERAL jsonb_array_elements(c.endings) e
            WHERE h.role='lead'
          UNION ALL
-         SELECT c.claim_key,c.effective_on,c.reason,c.from_source,NULL::jsonb
+         SELECT c.claim_key,c.effective_on,c.reason,c.from_source,NULL,NULL,NULL,NULL
            FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND
             (c.to_source,c.to_revision)=(h.source_id,h.revision)
            WHERE c.retired_at IS NULL AND
              (c.reason='correction' OR (h.role='participant' AND c.reason='change'))
          UNION ALL
-         SELECT c.claim_key,c.effective_on,'missing',c.to_source,NULL::jsonb
+         SELECT c.claim_key,c.effective_on,'missing',c.to_source,NULL,NULL,NULL,NULL
            FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND c.from_source=h.source_id
            WHERE c.retired_at IS NULL AND c.reason='correction'",
          &[&project,&lens.known_by]).await?;
     let mut limits = Endings::default();
     for r in rows {
-        // A verified time can end a same-day choice even when the newer
-        // source has since become unavailable. Keep the identity internal.
-        let origin = r
-            .try_get::<_, Option<Json<Origin>>>(4)?
-            .map(|Json(o)| Box::new(o));
+        // A reopening needs the original author even without a timestamp.
+        // A legacy source without an origin cannot establish that identity.
+        let origin = match r.try_get::<_, Option<&str>>("source_id")? {
+            Some(id) => Some((id, Box::new(visible_origin(&r, lens.known_by)?))),
+            None => None,
+        };
         let kind = match r.try_get::<_, &str>(2)? {
-            "open" => Limit::ReopenedBy(r.try_get(3)?, origin),
+            "open" => {
+                let Some((id, origin)) = origin else {
+                    continue;
+                };
+                Limit::ReopenedBy(r.try_get(3)?, id.to_owned(), origin)
+            }
             "correction" => Limit::Corrected(r.try_get(3)?),
             "missing" => Limit::MissingOriginal(r.try_get(3)?),
-            "change" | "resolution" => Limit::Change(origin),
+            "change" | "resolution" => {
+                Limit::Change(origin.map(|(_, o)| o).filter(|o| o.sent_at.is_some()))
+            }
             _ => anyhow::bail!("Unknown transition"),
         };
         limits.add(r.try_get(0)?, r.try_get(1)?, kind);

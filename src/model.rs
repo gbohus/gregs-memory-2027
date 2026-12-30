@@ -61,7 +61,43 @@ pub struct Origin {
     pub sent_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+// A display name identifies a person only in the built-in fictional dialogue.
+// Native identities are scoped to the service, account and workspace that
+// issued them. Neither a name nor a matching pair of missing IDs is proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Author<'a> {
+    Local(&'a str),
+    Native {
+        app: &'a str,
+        account: &'a str,
+        actor: &'a str,
+        workspace: &'a str,
+        project: Option<&'a str>,
+    },
+}
+
 impl Origin {
+    pub(crate) fn author<'a>(
+        &'a self,
+        project: &str,
+        source_id: &str,
+        speaker: &'a str,
+    ) -> Option<Author<'a>> {
+        match (&self.account_id, &self.actor_id) {
+            (Some(account), Some(actor)) => Some(Author::Native {
+                app: &self.app,
+                account,
+                actor,
+                workspace: &self.workspace_id,
+                project: self.project_id.as_deref(),
+            }),
+            (None, None) if self == &Self::local(project, source_id) => {
+                Some(Author::Local(speaker))
+            }
+            _ => None,
+        }
+    }
+
     pub fn local(project: &str, source_id: &str) -> Self {
         Self {
             app: "Memory lab".into(),

@@ -13,7 +13,7 @@ use tokio_postgres::{Client, Config, GenericClient, NoTls, Row, Transaction, typ
 
 const SCHEMA: &str = include_str!("../sql/001_lab.sql");
 // Includes the version of the replacement links derived from those claims.
-pub(crate) const EXTRACTOR: i32 = 7;
+pub(crate) const EXTRACTOR: i32 = 8;
 // Discover visible work and unfinished conversations, including those that
 // have not yielded their first message. A withdrawn origin alone is hidden.
 const PERSONAL_SCOPES: &str =
@@ -222,6 +222,7 @@ impl Store {
             .get(0);
         tx.batch_execute(include_str!("../sql/006_claim_links.sql"))
             .await?;
+        crate::graph::retire_misattributed(&tx).await?;
         // Rebuild from the original messages when interpretation changes. Never
         // expose a result from an earlier parser while a repair is pending.
         tx.execute(
@@ -713,7 +714,7 @@ pub(crate) async fn snapshot(
     })
 }
 
-fn visible_origin(row: &Row, known_by: Option<NaiveDate>) -> Result<Origin> {
+pub(crate) fn visible_origin(row: &Row, known_by: Option<NaiveDate>) -> Result<Origin> {
     let Json(mut origin): Json<Origin> = row.try_get("location")?;
     if let Some(day) = known_by {
         if row
