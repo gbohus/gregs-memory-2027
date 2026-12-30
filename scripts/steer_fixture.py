@@ -1,7 +1,8 @@
-"""Steer or interrupt a fictional answer in an isolated Codex app-server session."""
+"""Steer, interrupt or fork fictional turns in an isolated Codex app-server."""
 
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ from codex_fixture import CLI, _DIRECTORIES, _MARKER, _fixture, _private
 _CLIENT = "memory_steer_fixture"
 
 
-def _conversation(root, port, started, release, prompt, followup, interrupt):
+def _conversation(root, port, started, release, prompts, action):
     env = dict(HOME=root / "home", CODEX_HOME=root / "codex", TMPDIR=root / "tmp",
                PATH="/usr/bin:/bin")
     provider = ('model_providers.fixture={name="Fictional",'
@@ -55,39 +56,56 @@ def _conversation(root, port, started, release, prompt, followup, interrupt):
                     return message["result"]
             raise RuntimeError("Codex fixture closed before the turn completed.")
 
-        def request(index, method, **params):
+        request_ids = count(1)
+
+        def request(method, **params):
+            index = next(request_ids)
             send(id=index, method=method, params=params)
             return receive(index)
+
+        def finish(turn, status="completed"):
+            done = receive()
+            if done["id"] != turn or done["status"] != status:
+                raise RuntimeError("Unexpected Codex turn completion.")
 
         timer = threading.Timer(15, child.kill)
         timer.start()
         try:
-            request(1, "initialize", clientInfo=dict(name=_CLIENT, version="1"))
+            request("initialize", clientInfo=dict(name=_CLIENT, version="1"))
             send(method="initialized", params={})
-            result = request(2, "thread/start", modelProvider="fixture", model="fixture",
-                             cwd=str(root / "work"), threadSource="user", sandbox="read-only")
+            options = dict(modelProvider="fixture", model="fixture", cwd=str(root / "work"),
+                           sandbox="read-only")
+            if action != "fork":
+                options["threadSource"] = "user"
+            result = request("thread/start", **options)
             session = str(UUID(result["thread"]["id"]))
-            turn = request(3, "turn/start", threadId=session,
-                           input=[dict(type="text", text=prompt)])["turn"]["id"]
+            sessions = [session]
+            turn = request("turn/start", threadId=session,
+                           input=[dict(type="text", text=prompts[0])])["turn"]["id"]
+            if action == "fork":
+                finish(turn)
+                for text in prompts[1:]:
+                    branch = request("thread/fork", threadId=sessions[-1], **options)
+                    sessions.append(str(UUID(branch["thread"]["id"])))
+                    turn = request("turn/start", threadId=sessions[-1],
+                                   input=[dict(type="text", text=text)])["turn"]["id"]
+                    finish(turn)
+                return sessions
             if not started.wait(5):
                 raise TimeoutError("The first request did not reach the local fixture.")
-            message = [dict(type="text", text=followup)]
-            if interrupt:
-                request(4, "turn/interrupt", threadId=session, turnId=turn)
-                stopped = receive()
-                if stopped["id"] != turn or stopped["status"] != "interrupted":
-                    raise RuntimeError("Codex did not interrupt the first turn.")
-                turn = request(5, "turn/start", threadId=session, input=message)["turn"]["id"]
-            else:
-                steer = request(4, "turn/steer", threadId=session, expectedTurnId=turn,
+            message = [dict(type="text", text=prompts[1])]
+            if action == "steer":
+                steer = request("turn/steer", threadId=session, expectedTurnId=turn,
                                 input=message)
                 if steer["turnId"] != turn:
                     raise RuntimeError("Codex steered a different turn.")
+            else:
+                request("turn/interrupt", threadId=session, turnId=turn)
+                finish(turn, "interrupted")
+                turn = request("turn/start", threadId=session, input=message)["turn"]["id"]
             release.set()
-            done = receive()
-            if done["id"] != turn or done["status"] != "completed":
-                raise RuntimeError("Codex did not complete the follow-up.")
-            return session
+            finish(turn)
+            return sessions
         finally:
             release.set()
             child.stdin.close()
@@ -103,8 +121,19 @@ def _conversation(root, port, started, release, prompt, followup, interrupt):
 
 def generate_steered(root: Path, prompt: str, followup: str, reply: str, *, interrupt=False) -> Path:
     """Send the follow-up during the first turn or just after interrupting it."""
+    path, = _generate(root, (prompt, followup), reply, "interrupt" if interrupt else "steer")
+    return path
+
+
+def generate_fork(root: Path, prompt: str, followup: str, reply: str, *, grandchild=None) -> list[Path]:
+    """Fork at each completed tip without supplying the optional threadSource."""
+    prompts = (prompt, followup) if grandchild is None else (prompt, followup, grandchild)
+    return _generate(root, prompts, reply, "fork")
+
+
+def _generate(root, prompts, reply, action):
     _private(root)
-    if any(root.iterdir()) or not all(t.strip() for t in (prompt, followup, reply)):
+    if any(root.iterdir()) or not all(t.strip() for t in (*prompts, reply)):
         raise ValueError("Use an empty private directory and nonempty fictional dialogue.")
     root = root.resolve()
     started, release = threading.Event(), threading.Event()
@@ -122,32 +151,40 @@ def generate_steered(root: Path, prompt: str, followup: str, reply: str, *, inte
             except (BrokenPipeError, ConnectionResetError):
                 pass  # Codex may cancel the in-flight response when the steer arrives.
 
+    def respond(*args):
+        # A completed reply in each branch needs its own message ID.
+        handler = _fixture(reply) if action == "fork" else Delayed
+        handler(*args)
+
     with ExitStack() as rollback:
         for name in _DIRECTORIES:
             path = root / name
             path.mkdir(mode=0o700)
             rollback.callback(shutil.rmtree, path)
-        with ThreadingHTTPServer(("127.0.0.1", 0), Delayed) as server:
+        with ThreadingHTTPServer(("127.0.0.1", 0), respond) as server:
             thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
-                session = _conversation(root, server.server_port, started, release, prompt, followup,
-                                        interrupt)
+                sessions = _conversation(root, server.server_port, started, release, prompts, action)
             finally:
                 server.shutdown()
                 thread.join()
-        path, = (root / "codex/sessions").glob(f"*/*/*/rollout-*-{session}.jsonl")
-        if path.is_symlink() or not path.is_file() or path.lstat().st_nlink != 1:
-            raise RuntimeError("Expected one private rollout.")
-        with path.open("rb") as stream:
-            meta = json.loads(stream.readline(64 * 1024))["payload"]
-        if (meta.get("id") != session or meta.get("session_id") != session
-                or meta.get("source") != "vscode" or meta.get("originator") != _CLIENT
-                or meta.get("model_provider") != "fixture" or meta.get("cwd") != str(root / "work")):
-            raise RuntimeError("Unexpected app-server source.")
+        paths = []
+        for index, session in enumerate(sessions):
+            path, = (root / "codex/sessions").glob(f"*/*/*/rollout-*-{session}.jsonl")
+            if path.is_symlink() or not path.is_file() or path.lstat().st_nlink != 1:
+                raise RuntimeError("Expected one private rollout per session.")
+            with path.open("rb") as stream:
+                meta = json.loads(stream.readline(64 * 1024))["payload"]
+            if (meta.get("id") != session or meta.get("session_id") != session
+                    or meta.get("source") != "vscode" or meta.get("originator") != _CLIENT
+                    or meta.get("model_provider") != "fixture" or meta.get("cwd") != str(root / "work")
+                    or meta.get("forked_from_id") != (sessions[index - 1] if index else None)):
+                raise RuntimeError("Unexpected app-server source.")
+            paths.append(path)
         marker = root / _MARKER
         with os.fdopen(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             rollback.callback(marker.unlink)
-            f.write(session)
+            f.write(sessions[0])
         rollback.pop_all()
-        return path
+        return paths

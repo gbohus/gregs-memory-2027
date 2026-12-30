@@ -1,8 +1,8 @@
 //! A deterministic projection of the permitted evidence for one project.
 //! The caller supplies only the latest visible revision per source. No answers are cached.
 use crate::model::{
-    Answer, Author, Citation, Claim, ClaimLink, Evidence, Kind, Lens, LinkReason, Message, Origin,
-    Role, SourceRef, Status,
+    Answer, Author, Citation, Claim, ClaimLink, Evidence, HistoryBase, Kind, Lens, LinkReason,
+    Message, Origin, Role, SourceRef, Status,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use std::collections::BTreeMap;
@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 // Apply these limits to candidate answers, never to the historical citations
 // supporting a later independent decision.
 #[derive(Default)]
-pub(crate) struct Endings(BTreeMap<String, Vec<(NaiveDate, Limit)>>);
+pub(crate) struct Endings {
+    limits: BTreeMap<String, Vec<(NaiveDate, Limit)>>,
+    pub(crate) branches: BTreeMap<uuid::Uuid, HistoryBase>,
+}
 
 pub(crate) enum Limit {
     Change(Option<Box<Origin>>),
@@ -22,7 +25,7 @@ pub(crate) enum Limit {
 
 impl Endings {
     pub(crate) fn add(&mut self, key: String, day: NaiveDate, kind: Limit) {
-        self.0.entry(key).or_default().push((day, kind));
+        self.limits.entry(key).or_default().push((day, kind));
     }
 
     fn effective(
@@ -30,7 +33,7 @@ impl Endings {
         key: &str,
         date: Option<NaiveDate>,
     ) -> impl Iterator<Item = (NaiveDate, &Limit)> {
-        self.0
+        self.limits
             .get(key)
             .into_iter()
             .flatten()
@@ -41,14 +44,14 @@ impl Endings {
     fn ended(&self, f: &Fact, date: Option<NaiveDate>) -> bool {
         self.effective(&f.claim.key, date)
             .any(|(day, scope)| match scope {
-                Limit::Change(origin) => f.precedes(day, origin.as_deref()),
+                Limit::Change(origin) => f.precedes(day, origin.as_deref(), self),
                 Limit::ReopenedBy(speaker, source, origin) => {
                     f.status == Status::Confirmed
                         && f.message.role == Role::Lead
                         && f.author().is_some_and(|author| {
                             Some(author) == origin.author(&f.message.project, source, speaker)
                         })
-                        && f.precedes(day, Some(origin))
+                        && f.precedes(day, Some(origin), self)
                 }
                 Limit::Corrected(source) => f.message.source_id == *source,
                 Limit::MissingOriginal(_) => false,
@@ -117,6 +120,8 @@ struct Fact<'a> {
     // Keep a link into this key's history instead of copying the entire
     // provenance chain each time the deadline is corrected.
     prior: Option<usize>,
+    // Multiple forks can independently replace one inherited choice.
+    replaced_by: Vec<usize>,
     citations: Vec<Citation>,
 }
 
@@ -158,6 +163,7 @@ impl<'a> Fact<'a> {
             reset: matches!(claim.kind, Kind::Resolution | Kind::Change),
             corrected_on: None,
             prior: None,
+            replaced_by: Vec::new(),
             citations: vec![Citation {
                 source_id: message.source_id.clone(),
                 revision: message.revision,
@@ -179,9 +185,9 @@ impl<'a> Fact<'a> {
         self.author().is_some_and(|a| Some(a) == other.author())
     }
 
-    // A native message time orders statements in one conversation. It
-    // cannot date a retroactive decision or identify an unknown author.
-    fn can_order_with(&self, other: &Origin) -> bool {
+    // A time orders statements in one conversation or an inherited prefix.
+    // It cannot date a retroactive decision or identify an unknown author.
+    fn can_order_with(&self, other: &Origin, context: &Endings) -> bool {
         let a = self.origin;
         self.message.role == Role::Lead
             && matches!(self.claim.key.as_str(), "database" | "language" | "engine")
@@ -199,14 +205,14 @@ impl<'a> Fact<'a> {
             && a.actor_id == other.actor_id
             && a.workspace_id == other.workspace_id
             && a.project_id == other.project_id
-            && a.conversation_id == other.conversation_id
+            && (a.conversation_id == other.conversation_id || inherited(a, other, context))
     }
 
-    fn precedes(&self, day: NaiveDate, later: Option<&Origin>) -> bool {
+    fn precedes(&self, day: NaiveDate, later: Option<&Origin>, context: &Endings) -> bool {
         self.date < day
             || (self.date == day
                 && later.is_some_and(|origin| {
-                    self.can_order_with(origin) && self.origin.sent_at < origin.sent_at
+                    self.can_order_with(origin, context) && self.origin.sent_at < origin.sent_at
                 }))
     }
 
@@ -215,27 +221,95 @@ impl<'a> Fact<'a> {
     }
 }
 
-// Only refine a day's order when all competing lead choices are comparable.
-// Otherwise the lack of a timestamp could itself break a tie. Equal times
-// remain peers, and only an explicit change or resolution resets the choice.
-fn order_choices(facts: &mut [Fact]) {
+// A fork inherits only the prefix named in history_base. The immediate
+// parent can be different when the user forks at an earlier ancestor.
+// A newer timestamp on a sibling branch alone never resolves a conflict.
+fn inherited(earlier: &Origin, later: &Origin, context: &Endings) -> bool {
+    let Some(first) = earlier.native_position else {
+        return false;
+    };
+    let Some(mut base) = later.native_position.and_then(|p| p.fork?.base) else {
+        return false;
+    };
+    let Ok(id) = uuid::Uuid::try_parse(&earlier.conversation_id) else {
+        return false;
+    };
+    while base.thread_id != id {
+        // Intermediate branches may contain no decision on this subject.
+        // Inherited positions strictly decrease, so cycles cannot create order.
+        let Some(prior) = context.branches.get(&base.thread_id) else {
+            return false;
+        };
+        if prior.end_ordinal_exclusive >= base.end_ordinal_exclusive {
+            return false;
+        }
+        base = *prior;
+    }
+    earlier.sent_at < later.sent_at
+        && first.ordinal < base.end_ordinal_exclusive
+        && first.end_byte_offset <= base.end_byte_offset
+}
+
+// Independent chats cannot break a tie by time. Inside a fork, follow only
+// the decisions in its own inherited prefix. The most recent explicit switch
+// bounds the old evidence, so a chain A -> B -> C does not add an A -> C link.
+fn order_choices(facts: &mut [Fact], context: &Endings) {
     let mut days = BTreeMap::new();
-    for f in facts.iter().filter(|f| {
-        f.message.role == Role::Lead
+    for (i, f) in facts.iter().enumerate() {
+        if f.message.role == Role::Lead
             && (f.status == Status::Confirmed || f.claim.kind == Kind::Open)
-    }) {
-        let first = days.entry(f.date).or_insert(Some((f.message, f.origin)));
-        if first.is_some_and(|(m, origin)| {
-            m.speaker != f.message.speaker
-                || m.project != f.message.project
-                || !f.can_order_with(origin)
-        }) {
-            *first = None;
+        {
+            days.entry(f.date).or_insert_with(Vec::new).push(i);
         }
     }
-    for f in facts {
-        if matches!(days.get(&f.date), Some(Some(_))) {
-            f.ordered_at = f.origin.sent_at;
+    for (_, mut indices) in days {
+        let first = &facts[indices[0]];
+        if indices.iter().all(|&i| {
+            let f = &facts[i];
+            first.message.speaker == f.message.speaker
+                && first.message.project == f.message.project
+                && first.origin.conversation_id == f.origin.conversation_id
+                && f.can_order_with(first.origin, context)
+        }) {
+            for i in indices {
+                facts[i].ordered_at = facts[i].origin.sent_at;
+            }
+            continue;
+        }
+        if !indices.iter().any(|&i| {
+            facts[i]
+                .origin
+                .native_position
+                .is_some_and(|p| p.fork.is_some())
+        }) {
+            continue;
+        }
+        indices.sort_by_key(|&i| facts[i].origin.sent_at);
+        for (pos, &to) in indices.iter().enumerate() {
+            let new = &facts[to];
+            if !new.can_order_with(new.origin, context) {
+                continue;
+            }
+            let mut boundary = None;
+            for &from in indices[..pos].iter().rev() {
+                let old = &facts[from];
+                if old.origin.sent_at < boundary {
+                    break;
+                }
+                let new = &facts[to];
+                if old.message.project != new.message.project
+                    || !old.precedes(new.date, Some(new.origin), context)
+                {
+                    continue;
+                }
+                let opening = old.claim.kind == Kind::Open;
+                if old.reset || opening {
+                    boundary = old.origin.sent_at;
+                }
+                if opening || new.reset || new.claim.kind == Kind::Open {
+                    facts[from].replaced_by.push(to);
+                }
+            }
         }
     }
 }
@@ -340,7 +414,7 @@ fn history<'a>(
         .iter()
         .any(|f| (f.reset || f.claim.kind == Kind::Open) && f.origin.sent_at.is_some())
     {
-        order_choices(&mut facts);
+        order_choices(&mut facts, endings);
     }
     facts
 }
@@ -421,6 +495,7 @@ fn answer(facts: &[Fact], as_of: Option<NaiveDate>, endings: &Endings) -> Option
         .iter()
         .filter(|f| {
             f.corrected_on.is_none()
+                && f.replaced_by.is_empty()
                 && as_of.is_none_or(|day| f.date <= day)
                 && !endings.ended(f, as_of)
         })
@@ -522,7 +597,12 @@ pub(crate) fn resolve_visible(
 
 /// Direct replacements across permitted sources. Revisions of one source are
 /// handled separately. An ordinary disagreement never supplies a winner.
-pub(crate) fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
+#[cfg(test)]
+fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
+    supersessions_with(evidence, &Endings::default())
+}
+
+pub(crate) fn supersessions_with(evidence: &[Evidence], context: &Endings) -> Vec<ClaimLink> {
     let mut links = Vec::new();
     let source = |f: &Fact| SourceRef {
         source_id: f.message.source_id.clone(),
@@ -539,7 +619,17 @@ pub(crate) fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
             });
         }
     };
-    each_history(evidence, None, &Endings::default(), |facts| {
+    each_history(evidence, None, context, |facts| {
+        for old in facts {
+            for &i in &old.replaced_by {
+                let new = &facts[i];
+                match new.claim.kind {
+                    Kind::Change => link(old, new, LinkReason::Change),
+                    Kind::Resolution => link(old, new, LinkReason::Resolution),
+                    _ => {}
+                }
+            }
+        }
         // A correction amends exactly its own antecedent. Two competing
         // corrections of that antecedent on one day cannot be ordered.
         let mut corrections = BTreeMap::new();
@@ -563,6 +653,7 @@ pub(crate) fn supersessions(evidence: &[Evidence]) -> Vec<ClaimLink> {
             .iter()
             .filter(|f| {
                 f.corrected_on.is_none()
+                    && f.replaced_by.is_empty()
                     && (f.status == Status::Confirmed
                         || (f.message.role == Role::Lead && f.claim.kind == Kind::Open))
             })

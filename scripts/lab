@@ -279,7 +279,8 @@ def launch_mcp(args, database):
                        ('tasks','excluded_prompts'), ('tasks','supersedes'),
                        ('intake_sessions','hook_mode'),
                        ('intake_slots','conflict_since'), ('origins','forgotten_at'),
-                       ('claim_history','endings'), ('intake_slots','prompt_key'))) = 7
+                       ('claim_history','endings'), ('intake_slots','prompt_key'),
+                       ('intake_slots','native_position'))) = 8
             FROM gm.schema_version
         """, database).strip() == b"t"
     except subprocess.CalledProcessError:

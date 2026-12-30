@@ -25,6 +25,7 @@ struct Delivery {
     part: Part,
     native: Option<String>,
     native_revision: Option<String>,
+    position: Option<crate::model::NativePosition>,
     sent: Option<DateTime<Utc>>,
     text: String,
     observed: DateTime<Utc>,
@@ -115,6 +116,7 @@ impl Session<'_> {
                 text,
                 native_id,
                 native_revision,
+                ordinal,
                 sent_at,
             } => Delivery {
                 turn,
@@ -122,6 +124,11 @@ impl Session<'_> {
                 text,
                 native: native_id,
                 native_revision,
+                position: ordinal.map(|ordinal| crate::model::NativePosition {
+                    ordinal,
+                    end_byte_offset: cursor.offset as u64,
+                    fork: cursor.fork,
+                }),
                 sent: sent_at,
                 observed: at,
             },
@@ -281,6 +288,7 @@ impl Session<'_> {
             message_id: d.native.clone().unwrap_or_else(|| format!("hook-{source}")),
             native_revision: d.native_revision.clone(),
             sent_at: d.sent,
+            native_position: None,
         };
         let input = Capture {
             request_id: source.clone(),
@@ -297,11 +305,11 @@ impl Session<'_> {
             },
         };
         insert_source(tx, &input).await?;
-        tx.execute("INSERT INTO gm.intake_slots(session_id,turn_id,part,state,source_id,native_id,observed_at,prompt_key)
-            VALUES($1,$2,$3,'stored',$4,$5,$6,$7) ON CONFLICT(session_id,turn_id,part,prompt_key)
-            DO UPDATE SET state='stored',source_id=$4,native_id=$5,observed_at=$6
+        tx.execute("INSERT INTO gm.intake_slots(session_id,turn_id,part,state,source_id,native_id,observed_at,prompt_key,native_position)
+            VALUES($1,$2,$3,'stored',$4,$5,$6,$7,$8) ON CONFLICT(session_id,turn_id,part,prompt_key)
+            DO UPDATE SET state='stored',source_id=$4,native_id=$5,observed_at=$6,native_position=$8
             WHERE gm.intake_slots.state='missing'",
-            &[&self.id,&d.turn,&d.part.key(),&source,&d.native,&d.observed,&prompt_key]).await?;
+            &[&self.id,&d.turn,&d.part.key(),&source,&d.native,&d.observed,&prompt_key,&d.position.map(Json)]).await?;
         Ok(source)
     }
 
@@ -499,6 +507,7 @@ mod tests {
                             part,
                             native: None,
                             native_revision: None,
+                            position: None,
                             sent: None,
                             text: text.into(),
                             observed: at,

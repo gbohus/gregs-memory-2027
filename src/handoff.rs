@@ -230,7 +230,7 @@ async fn independent_answers(
     }
     // A stored decision may itself be coupled to another choice ("because
     // of our database"). Check its original wording before separating them.
-    let endings = crate::graph::endings(tx, &s.project, &s.lens).await?;
+    let endings = crate::graph::endings(tx, &s.project, &s.lens, &s.evidence).await?;
     let (resolved, _) = resolve_visible(&s.evidence, &s.lens, &endings);
     // A dispute elsewhere can coexist with a proven independent task.
     // Check its source wording too. A reason or compound claim could tie them.

@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS gm.intake_slots (
     CHECK ((source_id IS NOT NULL) = (state IN ('stored','forgotten')))
 );
 
+-- Only the native follower records positions. Keep branch ancestry separate
+-- from the origin displayed to a reader. Older messages have no known cut.
+ALTER TABLE gm.intake_slots ADD COLUMN IF NOT EXISTS native_position jsonb
+    CHECK (jsonb_typeof(native_position)='object');
+
 -- Keep the original slot (also used by signals without a message ID) and
 -- all of its receipts. Only additional, individually identified prompts
 -- need a nonempty key.

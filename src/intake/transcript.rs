@@ -232,6 +232,7 @@ pub(super) fn parse(
         part,
         text: text.to_owned(),
         native_id: p.id,
+        ordinal: None,
         native_revision: None,
         sent_at: timestamp,
     })
@@ -288,6 +289,7 @@ mod tests {
                         .unwrap()
                         .into(),
                     native_id: Some(id.into()),
+                    ordinal: None,
                     native_revision: None,
                     sent_at: Some(original["timestamp"].as_str().unwrap().parse()?),
                 }

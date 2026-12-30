@@ -59,6 +59,34 @@ pub struct Origin {
     /// not establish the order of conflicting events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<chrono::DateTime<chrono::Utc>>,
+    // Internal only. A branch can be readable without its parent. Never
+    // serialize an ancestor ID or accept one from a submitted capture.
+    #[serde(skip)]
+    pub(crate) native_position: Option<NativePosition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativePosition {
+    pub ordinal: u64,
+    pub end_byte_offset: u64,
+    pub fork: Option<Fork>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Fork {
+    pub parent: uuid::Uuid,
+    // The inherited prefix may belong to a grandparent, or be empty.
+    pub base: Option<HistoryBase>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistoryBase {
+    pub thread_id: uuid::Uuid,
+    pub end_ordinal_exclusive: u64,
+    pub end_byte_offset: u64,
 }
 
 // A display name identifies a person only in the built-in fictional dialogue.
@@ -113,6 +141,7 @@ impl Origin {
             message_id: source_id.into(),
             native_revision: None,
             sent_at: None,
+            native_position: None,
         }
     }
 }

@@ -611,7 +611,7 @@ pub(crate) async fn snapshot(
     let excluded = coverage.try_get::<_, bool>(1)?;
     let rows = db
         .query(
-            "SELECT e.*,loc.location,slot.identity_known_on,slot.time_known_on,
+            "SELECT e.*,loc.location,slot.identity_known_on,slot.time_known_on,slot.native_position,
                 EXISTS(SELECT FROM gm.intake_slots skipped
                        WHERE skipped.session_id=slot.session_id AND skipped.turn_id=slot.turn_id
                          AND skipped.part='prompt' AND skipped.state='filtered'
@@ -629,7 +629,8 @@ pub(crate) async fn snapshot(
             ORDER BY s.source_id,s.revision DESC
          ) e JOIN gm.locations loc ON (loc.project,loc.source_id)=(e.project,e.source_id)
             AND loc.revision IS NULL
-            LEFT JOIN gm.intake_slots slot ON slot.source_id=e.source_id
+            LEFT JOIN (gm.intake_slots slot JOIN gm.intake_sessions i USING(session_id))
+              ON i.project=e.project AND slot.source_id=e.source_id
               AND slot.session_id IN (loc.location->>'conversation_id', 'fiction-exec-'||(loc.location->>'conversation_id'))
             ORDER BY e.said_on,CASE WHEN slot.time_known_on>$2 THEN NULL
               ELSE (loc.location->>'sent_at')::timestamptz END NULLS LAST,
@@ -673,7 +674,7 @@ pub(crate) async fn snapshot(
     }
     let (answers, superseded_keys) =
         if pending + failed == 0 && !awaiting_transcript && !evidence.is_empty() {
-            let endings = crate::graph::endings(db, project, &lens).await?;
+            let endings = crate::graph::endings(db, project, &lens, &evidence).await?;
             let (mut current, superseded) = resolve_visible(&evidence, &lens, &endings);
             // A filtered follow-up might have changed what the user meant.
             // Keep the earlier evidence available without presenting this turn
@@ -716,18 +717,25 @@ pub(crate) async fn snapshot(
 
 pub(crate) fn visible_origin(row: &Row, known_by: Option<NaiveDate>) -> Result<Origin> {
     let Json(mut origin): Json<Origin> = row.try_get("location")?;
+    // Branch order belongs to the original intake slot only. Keep it out
+    // of location JSON, and never use it to order a later identification.
+    origin.native_position = row
+        .try_get::<_, Option<Json<NativePosition>>>("native_position")?
+        .map(|Json(position)| position);
     if let Some(day) = known_by {
         if row
             .try_get::<_, Option<NaiveDate>>("identity_known_on")?
             .is_some_and(|d| d > day)
         {
             origin.message_id = format!("hook-{}", row.try_get::<_, &str>("source_id")?);
+            origin.native_position = None;
         }
         if row
             .try_get::<_, Option<NaiveDate>>("time_known_on")?
             .is_some_and(|d| d > day)
         {
             origin.sent_at = None;
+            origin.native_position = None;
         }
     }
     Ok(origin)

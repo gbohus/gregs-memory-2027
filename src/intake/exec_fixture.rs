@@ -1,7 +1,10 @@
 //! Native records from the isolated CLI fixture. The harness can emit a
 //! "user" message in the very same turn as the real prompt.
-use super::{Event, MAX_EVENT, Part};
-use crate::store::valid_id;
+use super::{Event, ExecFixture, MAX_EVENT, Part};
+use crate::{
+    model::{Fork, HistoryBase},
+    store::valid_id,
+};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, de::IgnoredAny};
@@ -13,8 +16,7 @@ struct Line<T> {
     #[serde(rename = "type")]
     kind: String,
     timestamp: DateTime<Utc>,
-    #[serde(rename = "ordinal")]
-    _ordinal: Option<IgnoredAny>,
+    ordinal: Option<u64>,
     metadata: Option<History>,
     payload: T,
 }
@@ -55,10 +57,29 @@ struct Header {
     session_id: String,
     originator: String,
     source: String,
-    thread_source: String,
+    #[serde(default, deserialize_with = "supplied")]
+    thread_source: Option<String>,
     model_provider: String,
     cwd: String,
     agent_id: Option<IgnoredAny>,
+    multi_agent: Option<IgnoredAny>,
+    #[serde(default, deserialize_with = "supplied")]
+    multi_agent_version: Option<String>,
+    history_mode: Option<String>,
+    #[serde(default, deserialize_with = "supplied")]
+    forked_from_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "supplied")]
+    forked_from_ordinal_exclusive: Option<u64>,
+    #[serde(default, deserialize_with = "supplied")]
+    history_base: Option<HistoryBase>,
+}
+
+// Missing routing fields are permitted only in specific native shapes.
+// An explicitly null classification or ancestry field is not an omission.
+fn supplied<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 // Read only the routing fields of tool results, notifications and context.
@@ -163,46 +184,93 @@ fn harness_interruption(raw: &[u8], history: Option<&History>) -> bool {
         && piece.text.trim().ends_with("</turn_aborted>")
 }
 
-pub(super) fn header_cwd(raw: &[u8], session: &str) -> Result<String> {
+pub(super) fn header(raw: &[u8], session: &str) -> Result<(String, Option<Fork>)> {
     let header: Line<Header> =
         serde_json::from_slice(raw).map_err(|_| anyhow::anyhow!("Invalid Codex fixture header"))?;
     let p = header.payload;
+    let id = Uuid::try_parse(session).context("Invalid fixture session")?;
     ensure!(
         raw.len() <= MAX_EVENT
             && header.kind == "session_meta"
-            && Uuid::try_parse(session).is_ok()
+            && !id.is_nil()
             && p.id == session
             && p.session_id == session
             && matches!(
-                (p.originator.as_str(), p.source.as_str()),
-                ("codex_exec", "exec") | ("memory_steer_fixture", "vscode")
+                (
+                    p.originator.as_str(),
+                    p.source.as_str(),
+                    p.thread_source.as_deref()
+                ),
+                ("codex_exec", "exec", Some("user"))
+                    | ("memory_steer_fixture", "vscode", Some("user") | None)
             )
-            && p.thread_source == "user"
             && p.model_provider == "fixture"
             && !p.cwd.is_empty()
-            && p.agent_id.is_none(),
+            && p.agent_id.is_none()
+            && p.multi_agent.is_none()
+            && matches!(p.multi_agent_version.as_deref(), None | Some("disabled")),
         "Unexpected Codex fixture source"
     );
-    Ok(p.cwd)
+    // A fork before the first turn names its parent but inherits no rows.
+    // An earlier cut in a nested fork can refer directly to a grandparent.
+    let fork = match (
+        p.forked_from_id,
+        p.history_base,
+        p.forked_from_ordinal_exclusive,
+        header.ordinal,
+    ) {
+        (None, None, None, None | Some(0)) => None,
+        (Some(parent), None, None, Some(0)) => Some(Fork { parent, base: None }),
+        (Some(parent), Some(base), Some(cut), Some(start))
+            if cut > 0
+                && cut == start
+                && cut == base.end_ordinal_exclusive
+                && base.end_byte_offset > 0
+                && !base.thread_id.is_nil()
+                && base.thread_id != id =>
+        {
+            Some(Fork {
+                parent,
+                base: Some(base),
+            })
+        }
+        _ => anyhow::bail!("Inconsistent Codex fixture ancestry"),
+    };
+    if let Some(fork) = fork {
+        ensure!(
+            p.history_mode.as_deref() == Some("paginated")
+                && !fork.parent.is_nil()
+                && fork.parent != id,
+            "Invalid Codex fixture parent"
+        );
+    }
+    Ok((p.cwd, fork))
 }
 
 pub(super) fn parse(
     raw: &[u8],
-    session: &str,
-    cwd: &str,
+    fixture: ExecFixture<'_>,
     first: bool,
     active_turn: &mut Option<String>,
 ) -> Result<Event> {
     let invalid = || anyhow::anyhow!("Invalid CLI fixture record");
     if first {
+        let (cwd, fork) = header(raw, fixture.id)?;
         ensure!(
-            header_cwd(raw, session)? == cwd,
-            "Unexpected fixture location"
+            cwd == fixture.cwd && fork == fixture.fork,
+            "Unexpected fixture location or ancestry"
         );
         *active_turn = None;
         return Ok(Event::Ignore);
     }
     let line: Line<Marker> = serde_json::from_slice(raw).map_err(|_| invalid())?;
+    if let Some(fork) = fixture.fork {
+        let start = fork.base.map_or(0, |base| base.end_ordinal_exclusive);
+        ensure!(
+            line.ordinal.is_some_and(|ordinal| ordinal > start),
+            "Expected a local Codex branch record"
+        );
+    }
     let p = line.payload;
     ensure!(line.kind != "session_meta", "Unexpected session change");
     if p.agent_id.is_some() || p.is_meta == Some(true) {
@@ -211,7 +279,7 @@ pub(super) fn parse(
     match (line.kind.as_str(), p.kind.as_deref()) {
         ("turn_context", _) | ("event_msg", Some("task_started" | "turn_started")) => {
             ensure!(
-                p.cwd.as_deref().is_none_or(|path| path == cwd),
+                p.cwd.as_deref().is_none_or(|path| path == fixture.cwd),
                 "Unexpected turn source"
             );
             let turn = p.turn_id.context("Missing CLI turn")?;
@@ -343,5 +411,6 @@ pub(super) fn parse(
         native_id: Some(m.id),
         native_revision: Some(source.revision),
         sent_at: Some(line.timestamp),
+        ordinal: line.ordinal,
     })
 }

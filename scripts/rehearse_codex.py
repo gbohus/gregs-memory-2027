@@ -11,7 +11,7 @@ from uuid import UUID
 
 from codex_fixture import generate, generate_origins, resume
 from rehearse import LAB, PROJECT, gm, invoke, record, require
-from steer_fixture import generate_steered
+from steer_fixture import generate_fork, generate_steered
 
 PROMPT = "I chose WillowDB as the database."
 REPLY = "I recommend Cedar."
@@ -80,19 +80,23 @@ def read_handoff(db, path, expected, choice):
     return check_handoff(snapshot, path, expected, choice, "Atlas")
 
 
+def originals(paths):
+    # A context wrapper can also say "user". Compare against native identities.
+    for path in paths if isinstance(paths, list) else [paths]:
+        with path.open("rb") as stream:
+            session = json.loads(stream.readline())["payload"]["id"]
+            require(str(UUID(session)) == session, "Expected a native conversation ID.")
+            for row in map(json.loads, stream):
+                if row["type"] == "response_item" and "retained_source" in row.get("metadata", {}):
+                    yield session, row
+
+
 def check_handoff(snapshot, path, expected, choice, project):
     require(not snapshot["awaiting_transcript"] and not snapshot["excluded"]
             and not snapshot["pending"] and not snapshot["failed"], "Incomplete recall.")
-    with path.open("rb") as stream:
-        lines = list(map(json.loads, stream))
-    session = lines[0]["payload"]["id"]
-    require(str(UUID(session)) == session, "Expected a native conversation ID.")
-    # A context wrapper can also say "user". Compare against native identities.
-    native = [r for r in lines if r["type"] == "response_item"
-              and "retained_source" in r.get("metadata", {})]
     project_id = project.lower() if project is not None else None
     evidence = snapshot["evidence"]
-    for item, row, text in zip(evidence, native, expected, strict=True):
+    for item, (session, row), text in zip(evidence, originals(path), expected, strict=True):
         retained = row["metadata"]["retained_source"]
         identity, origin = retained["id"], item["origin"]
         labels = (("assistant", "agent", "Assistant") if text in (REPLY, ACK, STEERED[-1])
@@ -150,6 +154,32 @@ def append_marker(path, last):
     with path.open("ab") as stream:
         stream.write(record(timestamp=last["origin"]["sent_at"], type="event_msg",
                             payload={"type": "token_count"}))
+
+
+def forked(db, folder):
+    first = "I chose ElmDB as the database."
+    second = "We changed the database to MapleDB."
+    third = "We changed the database to BayDB."
+    paths = generate_fork(folder, first, second, ACK, grandchild=third)
+    with follower(db) as child:
+        wait_for_scan(child, db, paths, 6)
+        items = read_handoff(db, paths, (first, ACK, second, ACK, third, ACK), "BayDB")
+    require(len({item["source_id"] for item in items}) == 6
+            and len({item["origin"]["message_id"] for item in items}) == 6,
+            "Fork lost or duplicated an original.")
+    check_change(db, "ElmDB", items[0], items[2])
+    check_change(db, "MapleDB", items[2], items[4])
+    branch = mcp(db, "recall", project=PROJECT, source_id=items[2]["source_id"])
+    public = json.dumps(branch)
+    require(branch["evidence"] == [items[2]] and items[0]["origin"]["conversation_id"] not in public
+            and "native_position" not in public and "end_byte_offset" not in public,
+            "Looking up the child exposed private branch metadata.")
+    gm(db, "forget", "--project", PROJECT, "--source-id", items[4]["source_id"])
+    older = mcp(db, "recall", project=PROJECT)
+    require(older["evidence"] == items[:4], "Forgetting the newest fork changed earlier evidence.")
+    check_change(db, "ElmDB", items[0], items[2])
+    require(not any(a["key"] == "database" and a["status"] == "confirmed" for a in older["answers"]),
+            "Forgetting the newest fork revived a superseded database.")
 
 
 def origins(db, folder):
@@ -282,6 +312,7 @@ if __name__ == "__main__":
         exercise(steered)
         exercise(interrupted)
         exercise(filtered_followup)
+        exercise(forked)
         exercise(origins)
     except (Exception, KeyboardInterrupt) as error:
         raise SystemExit(f"Codex rehearsal failed ({type(error).__name__}).") from None
@@ -290,5 +321,6 @@ if __name__ == "__main__":
     print("A same-turn change kept both user messages and the reply together through forgetting.")
     print("Interrupting an answer preserved the original decision and its citation.")
     print("A filtered follow-up left the restored original intact without a decision or reply.")
+    print("Two forks kept six originals. Forgetting BayDB revived neither ElmDB nor MapleDB.")
     print("One profile kept Atlas, Lantern and a personal conversation distinct across a restart.")
     print("Temporary Codex profiles and databases were removed.")

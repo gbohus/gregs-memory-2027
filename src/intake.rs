@@ -38,6 +38,7 @@ enum Event {
         text: String,
         native_id: Option<String>,
         native_revision: Option<String>,
+        ordinal: Option<u64>,
         sent_at: Option<DateTime<Utc>>,
     },
     Missing {
@@ -104,12 +105,14 @@ pub struct Status {
 #[derive(Clone, Copy)]
 struct ExecFixture<'a> {
     id: &'a str,
+    fork: Option<crate::model::Fork>,
     cwd: &'a str,
     project: Option<&'static str>,
 }
 
 struct Cursor {
     conversation_id: String,
+    fork: Option<crate::model::Fork>,
     project: Option<&'static str>,
     offset: usize,
     digest: Option<Vec<u8>>,
@@ -254,6 +257,7 @@ impl Session<'_> {
             &[&self.id,&self.project,&self.projectless]).await?
             .ok_or_else(||anyhow::anyhow!("No matching fictional session"))?;
         let mut state = Cursor {
+            fork: exec.and_then(|source| source.fork),
             conversation_id: exec.map_or(self.id, |source| source.id).to_owned(),
             project: exec.map_or((!self.projectless).then_some("Atlas"), |source| {
                 source.project
@@ -430,7 +434,7 @@ impl Session<'_> {
         exec: Option<ExecFixture<'_>>,
     ) -> Result<Sha256> {
         let parse = |chunk: &[u8], first, turn: &mut Option<String>| match exec {
-            Some(source) => exec_fixture::parse(chunk, source.id, source.cwd, first, turn),
+            Some(source) => exec_fixture::parse(chunk, source, first, turn),
             None => transcript::parse(chunk, self.id, self.cwd(), first, turn),
         };
         ensure!((1..=9999).contains(&at.year()), "Unsupported receipt date");
@@ -487,9 +491,10 @@ impl Session<'_> {
                 break;
             }
             let event = parse(&chunk, state.offset == 0, &mut state.active_turn)?;
+            // The native position includes the whole record, up to the next byte.
+            state.offset += chunk.len();
             self.apply_event(tx, state, event, at).await?;
             digest.update(&chunk);
-            state.offset += chunk.len();
         }
         if state.offset > 0 {
             state.digest = Some(digest.clone().finalize().to_vec());

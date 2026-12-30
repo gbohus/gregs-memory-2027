@@ -72,6 +72,7 @@ pub async fn create(db: &Store, scenario: &str) -> Result<String> {
             message_id: "quote-104".into(),
             native_revision: None,
             sent_at: None,
+            native_position: None,
         };
         let date = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
         db.queue(&originals, Some(("msg_u02", &quote, date)))

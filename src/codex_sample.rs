@@ -100,6 +100,7 @@ impl Reader {
                         message_id: id,
                         native_revision: None,
                         sent_at: Some(time),
+                        native_position: None,
                     }),
                 }
             })

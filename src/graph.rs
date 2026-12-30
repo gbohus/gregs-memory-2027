@@ -2,7 +2,7 @@
 //! versions and earlier interpretations survive a change in the timeline.
 use crate::{
     model::{ClaimLink, Evidence, Kind, Lens, LinkReason, Origin, SourceRef, Status},
-    resolve::{Endings, Limit, supersessions},
+    resolve::{Endings, Limit, supersessions_with},
     store::{EXTRACTOR, LabError, Store, read_source, snapshot, valid_id, visible_origin},
 };
 use anyhow::Result;
@@ -107,9 +107,12 @@ pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
         return Ok(());
     }
     let rows = tx.query(
-        "SELECT s.*,o.speaker,o.role,l.location FROM gm.sources s
+        "SELECT s.*,o.speaker,o.role,l.location,slot.native_position FROM gm.sources s
          JOIN gm.origins o USING(project,source_id)
          JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
+         LEFT JOIN (gm.intake_slots slot JOIN gm.intake_sessions i USING(session_id))
+           ON i.project=s.project AND slot.source_id=s.source_id
+           AND slot.session_id IN (l.location->>'conversation_id', 'fiction-exec-'||(l.location->>'conversation_id'))
          WHERE s.project=$1 AND o.revoked_at IS NULL AND s.state='ready' AND s.extractor_version=$2
          ORDER BY s.source_id,s.revision", &[&project,&EXTRACTOR]).await?;
     let mut latest: Vec<Evidence> = Vec::new();
@@ -117,7 +120,7 @@ pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
     for r in rows {
         let current = Evidence {
             message: read_source(&r)?,
-            origin: r.try_get::<_, Json<_>>("location")?.0,
+            origin: visible_origin(&r, None)?,
             references: vec![],
             claims: r.try_get::<_, Json<_>>("claims")?.0,
         };
@@ -130,7 +133,12 @@ pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
             latest.push(current);
         }
     }
-    links.extend(supersessions(&latest));
+    let context = if has_branch(&latest) {
+        branch_context(tx, project, None).await?
+    } else {
+        Endings::default()
+    };
+    links.extend(supersessions_with(&latest, &context));
     let mut wanted: BTreeSet<_> = links.into_iter().collect();
     // Keep hidden endpoint relationships internal. Losing access to a newer
     // choice must never silently reinstate its predecessor.
@@ -187,6 +195,40 @@ fn decode_link(row: &tokio_postgres::Row) -> Result<ClaimLink> {
     })
 }
 
+fn has_branch(evidence: &[Evidence]) -> bool {
+    evidence
+        .iter()
+        .any(|e| e.origin.native_position.is_some_and(|p| p.fork.is_some()))
+}
+
+// A branch with no relevant claims can connect two other conversations.
+// Read only private cut positions in this project, never another thread's
+// words. These positions can order received evidence, never grant access.
+async fn branch_context(
+    db: &impl GenericClient,
+    project: &str,
+    known_by: Option<chrono::NaiveDate>,
+) -> Result<Endings> {
+    let mut context = Endings::default();
+    for row in db
+        .query(
+            "SELECT DISTINCT i.session_id, k.native_position #> '{fork,base}'
+         FROM gm.intake_sessions i JOIN gm.intake_slots k USING(session_id)
+         WHERE i.project=$1 AND k.native_position #>> '{fork,base,thread_id}' IS NOT NULL
+           AND ($2::date IS NULL OR k.observed_at::date <= $2)",
+            &[&project, &known_by],
+        )
+        .await?
+    {
+        if let Some(id) = row.try_get::<_, &str>(0)?.strip_prefix("fiction-exec-") {
+            context
+                .branches
+                .insert(uuid::Uuid::parse_str(id)?, row.try_get::<_, Json<_>>(1)?.0);
+        }
+    }
+    Ok(context)
+}
+
 // Only negative constraints cross a visibility boundary. Read no dormant or
 // withdrawn value, quotation or explanation. Keep effective time separate from
 // when we learned of the change, even after late evidence rewires the graph.
@@ -194,6 +236,7 @@ pub(crate) async fn endings(
     db: &impl GenericClient,
     project: &str,
     lens: &Lens,
+    evidence: &[Evidence],
 ) -> Result<Endings> {
     let rows = db.query(
         "WITH hidden AS MATERIALIZED (
@@ -209,26 +252,31 @@ pub(crate) async fn endings(
               loc.source_id,
               CASE WHEN COALESCE((e->>'effective_on')::date, h.said_on)=h.said_on
                    THEN loc.location ELSE loc.location - 'sent_at' END AS location,
-              slot.identity_known_on,slot.time_known_on
+              slot.identity_known_on,slot.time_known_on,slot.native_position
            FROM hidden h JOIN gm.claim_history c ON c.project=$1 AND
             (c.source_id,c.revision,c.extractor_version)=(h.source_id,h.revision,h.extractor_version)
            LEFT JOIN gm.locations loc ON loc.project=$1 AND loc.source_id=h.source_id AND loc.revision IS NULL
-           LEFT JOIN gm.intake_slots slot ON slot.source_id=h.source_id
+           LEFT JOIN (gm.intake_slots slot JOIN gm.intake_sessions i USING(session_id))
+              ON i.project=$1 AND slot.source_id=h.source_id
               AND slot.session_id IN (loc.location->>'conversation_id', 'fiction-exec-'||(loc.location->>'conversation_id'))
            CROSS JOIN LATERAL jsonb_array_elements(c.endings) e
            WHERE h.role='lead'
          UNION ALL
-         SELECT c.claim_key,c.effective_on,c.reason,c.from_source,NULL,NULL,NULL,NULL
+         SELECT c.claim_key,c.effective_on,c.reason,c.from_source,NULL,NULL,NULL,NULL,NULL
            FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND
             (c.to_source,c.to_revision)=(h.source_id,h.revision)
            WHERE c.retired_at IS NULL AND
              (c.reason='correction' OR (h.role='participant' AND c.reason='change'))
          UNION ALL
-         SELECT c.claim_key,c.effective_on,'missing',c.to_source,NULL,NULL,NULL,NULL
+         SELECT c.claim_key,c.effective_on,'missing',c.to_source,NULL,NULL,NULL,NULL,NULL
            FROM hidden h JOIN gm.claim_links c ON c.project=$1 AND c.from_source=h.source_id
            WHERE c.retired_at IS NULL AND c.reason='correction'",
          &[&project,&lens.known_by]).await?;
-    let mut limits = Endings::default();
+    let mut limits = if has_branch(evidence) || !rows.is_empty() {
+        branch_context(db, project, lens.known_by).await?
+    } else {
+        Endings::default()
+    };
     for r in rows {
         // A reopening needs the original author even without a timestamp.
         // A legacy source without an origin cannot establish that identity.

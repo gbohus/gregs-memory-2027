@@ -225,7 +225,7 @@ async fn ingest(
     // Validate the envelope before deriving a reading scope. Never trust
     // cwd as an input path or a user-supplied project name.
     if let Some(uuid) = id.strip_prefix("fiction-exec-") {
-        let cwd = exec_fixture::header_cwd(header, uuid)?;
+        let (cwd, fork) = exec_fixture::header(header, uuid)?;
         // These are fixed locations inside one disposable profile. Compare
         // exact names only. Never follow a directory supplied by a transcript.
         let project = [
@@ -254,6 +254,7 @@ async fn ingest(
                     id: uuid,
                     cwd: &cwd,
                     project,
+                    fork,
                 }),
                 Some(file),
             )
