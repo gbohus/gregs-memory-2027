@@ -13,7 +13,7 @@ use tokio_postgres::{Client, Config, GenericClient, NoTls, Row, Transaction, typ
 
 const SCHEMA: &str = include_str!("../sql/001_lab.sql");
 // Includes the version of the replacement links derived from those claims.
-pub(crate) const EXTRACTOR: i32 = 6;
+pub(crate) const EXTRACTOR: i32 = 7;
 // Discover visible work and unfinished conversations, including those that
 // have not yielded their first message. A withdrawn origin alone is hidden.
 const PERSONAL_SCOPES: &str =

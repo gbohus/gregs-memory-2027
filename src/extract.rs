@@ -95,19 +95,23 @@ fn interpreted(role: Role, key: &str, kind: Kind) -> Kind {
     }
 }
 
-fn mentions_another_project(project: &str, text: &str) -> bool {
+fn same_project(project: &str, name: &str) -> bool {
     // Each disposable demo uses <name>-<eight hex digits>. Strip only the
     // generated suffix for display-name matching, never for storage or access.
-    let name = project
+    let display = project
         .rsplit_once('-')
         .filter(|(_, nonce)| nonce.len() == 8 && nonce.bytes().all(|c| c.is_ascii_hexdigit()))
         .map_or(project, |(base, _)| base);
+    name.eq_ignore_ascii_case(display) || name.eq_ignore_ascii_case(project)
+}
+
+fn mentions_another_project(project: &str, text: &str) -> bool {
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)(?:^|\b(?:for|in|of|on|about)\s+)project\s+([\w-]+)").unwrap()
     });
     NAMED
         .captures_iter(text)
-        .any(|c| !c[1].eq_ignore_ascii_case(name) && !c[1].eq_ignore_ascii_case(project))
+        .any(|c| !same_project(project, &c[1]))
 }
 
 // An unscoped qualification can change the meaning of another sentence.
@@ -117,9 +121,14 @@ fn disavows_choice(sentence: &str) -> bool {
         r"(?:(?:actually|wait|sorry|but|no),? )?",
         r"(?:(?:that|this|it)(?:'s| is| was) )?",
         r"(?:hold off(?: (?:for now|on (?:that|it)))?|",
+        // A named environment or smaller trial cannot set a project decision.
+        r"(?:(?:just |only )?(?:for|in|on) (?:the |our )?)?",
+        r"(?:dev|development|testing|test|staging|local|sandbox|demo|prototype|pilot)",
+        r"(?: environment)?(?: only)?|not (?:for |in )?(?:prod|production)|",
         r"not (?:my|our|a|the) (?:final )?(?:decision|call|choice)|",
         r"(?:just |only )?(?:a )?(?:suggestion|proposal)|",
-        r"what [\w-]+ said(?:,? not (?:my|our) (?:decision|call|choice))?|",
+        r"(?:here(?:'s| is) )?what (?:[\w'-]+ ){1,6}(?:said|suggested|proposed|recommended)",
+        r"(?:,? not (?:my|our) (?:decision|call|choice))?|",
         r"(?:(?:i(?:'m| am)|we(?:'re| are)) )?(?:still )?(?:undecided|deciding|not ready to decide)|",
         r"(?:i|we) (?:haven't|have not) decided(?: yet)?|nothing (?:is )?final|not approved)"
     ).is_match(sentence)
@@ -129,12 +138,18 @@ pub fn extract(m: &Message) -> Vec<Claim> {
     // Splitting a quote first could turn an embedded second sentence into a
     // new instruction by the person quoting it. Abstain on the entire passage.
     let normalized = m.text.replace('’', "'");
+    // A leading “scratch that” has no target of its own. A separately
+    // expressed change or reopening can still specify an exact subject.
+    let restatement =
+        clause!(r"(?s)(?:actually,? )?scratch that[.,!]\s+(.+)").captures(normalized.trim());
+    let mut needs_subject = restatement.is_some();
+    let normalized = restatement.as_ref().map_or(normalized.as_str(), |c| &c[1]);
     if normalized.contains(['"', '“', '”', '‘', '\u{60}', '>'])
-        || clause!(r"(?s).*(?:^'|[^a-z]'|'[^a-z]|'$).*").is_match(&normalized)
-        || mentions_another_project(&m.project, &normalized)
+        || clause!(r"(?s).*(?:^'|[^a-z]'|'[^a-z]|'$).*").is_match(normalized)
+        || mentions_another_project(&m.project, normalized)
         || clause!(r"(?s).*\b(?:if|unless|suppose|imagine|hypothetically|pretend|example|",
             r"cancel|disregard|ignore|retract|scratch that|never mind|just kidding|just a proposal)\b.*")
-            .is_match(&normalized)
+            .is_match(normalized)
     {
         return vec![];
     }
@@ -154,6 +169,10 @@ pub fn extract(m: &Message) -> Vec<Claim> {
             _ => (text, None),
         };
         for (key, value, kind) in parse(body, question, m) {
+            if needs_subject && !matches!(kind, Kind::Change | Kind::Open | Kind::Resolution) {
+                continue;
+            }
+            needs_subject = false;
             out.push(Claim {
                 key: key.into(),
                 value,
@@ -209,6 +228,13 @@ fn parse(body: &str, question: bool, m: &Message) -> Vec<Candidate> {
             r"(?:is|remains) (?:still )?(?:undecided|open)"
         )
         .captures(body)
+    })
+    .or_else(|| {
+        clause!(
+            r"no (database|language|memory engine|engine) ",
+            r"(?:is|has been) (?:approved|chosen|selected)(?: yet)?"
+        )
+        .captures(body)
     }) {
         return vec![(topic(&c[1]), "open".into(), Open)];
     }
@@ -254,16 +280,43 @@ fn parse(body: &str, question: bool, m: &Message) -> Vec<Candidate> {
     {
         return vec![(topic(&c[1]), c[2].into(), Change)];
     }
+    // A bare switch needs a recognized category. A plan to migrate is
+    // evidence for a new choice, never evidence that migration is complete.
+    if let Some(c) = clause!(
+        r"(?:actually,? )?(?:(?:we(?:'re| are)|i(?:'m| am)) (?:moving|switching)|",
+        r"(?:i|we) (?:switched|moved)) to ([\w+#-]+)(?: for this project)?"
+    )
+    .captures(body)
+        && let Some(key) = technology(&c[1])
+    {
+        return vec![(key, c[1].into(), Change)];
+    }
+    if let Some(c) = clause!(
+        r"(?:for (?:this project|project [\w-]+), )?(?:the|our) ",
+        r"(database|language|programming language) will be ([\w+#-]+)"
+    )
+    .captures(body)
+        && technology(&c[2]) == Some(topic(&c[1]))
+    {
+        return vec![(topic(&c[1]), c[2].into(), Decision)];
+    }
     if let Some(c) = clause!(
         r"(?:(?:ok(?:ay)?(?: cool)?|yes|yep|yeah?),? )?",
         r"(?:(?:i|we) (?:chose|choose|picked|decided (?:to use|on)|settled on|will use)|",
-        r"(?:we(?:'re| are)|i(?:'m| am)) going with|(?:we|i)'ll use|",
+        r"(?:we(?:'re| are)|i(?:'m| am)) (?:going with|settling on)|(?:we|i)'ll use|",
         r"let'?s (?:use|go with|lock in)|(?:please )?use) ([\w+#-]+)(?: and ([\w+#-]+))?",
         r"(?: (?:as|for) (?:the|our) (database|language|programming language|memory engine|engine))?",
-        r"(?: for (?:this project|project [\w-]+))?"
+        r"(?: for (?:this project|project [\w-]+|([\w-]+)))?",
+        // A separate request to record the choice is not a qualification.
+        // Other suffixes can limit scope or withdraw approval, so abstain.
+        r"(?:, (?:and )?please (?:update|write|edit) (?:the |our )?",
+        r"(?:(?:build|project|design|release) )?(?:notes|documentation|docs|changelog))?"
     )
     .captures(body)
     {
+        if c.get(4).is_some_and(|name| !same_project(&m.project, name.as_str())) {
+            return vec![];
+        }
         if let Some(label) = c.get(3) {
             if c.get(2).is_none() && valid_name(&c[1]) {
                 return vec![(topic(label.as_str()), c[1].into(), Decision)];
@@ -634,6 +687,12 @@ mod tests {
             "Use Go. That's what Sam said, not my decision.",
             "We're going with TypeScript. I'm still undecided.",
             "Yep, use Go for this project?",
+            "Here's what Myra Singh suggested. Use JavaScript for this project.",
+            "We’re switching to SQLite for dev only.",
+            "We’re switching to SQLite. For dev only.",
+            "Scratch that, are we moving to PostgreSQL?",
+            "Let's use Ruby for another-project, and please update the notes.",
+            "Let's use Ruby for Beacon, and please wait for approval.",
             "Ok cool, let's go with Python and SQLite. That's a suggestion.",
             "I haven't completed the migration.",
         ] {
