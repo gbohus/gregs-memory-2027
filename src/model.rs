@@ -172,6 +172,9 @@ pub enum Kind {
 pub struct Claim {
     pub key: String,
     pub value: String,
+    /// Only an explicitly named predecessor can constrain a replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_value: Option<String>,
     pub kind: Kind,
     /// Date the claim applies to, as stated. Omit if the message date is the best available date.
     #[serde(default)]

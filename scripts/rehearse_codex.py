@@ -76,11 +76,11 @@ def mcp(db, tool, **arguments):
     return json.loads(response["result"]["content"][0]["text"])
 
 
-def read_handoff(db, path, expected, choice):
+def read_handoff(db, path, expected, choice, *, decision_at=0):
     result = mcp(db, "recall")
     snapshot, = result["projects"]
     require(result["scope"] == "all" and snapshot["project"] == PROJECT, "Wrong scope.")
-    return check_handoff(snapshot, path, expected, choice, "Atlas", "atlas")
+    return check_handoff(snapshot, path, expected, choice, "Atlas", "atlas", decision_at=decision_at)
 
 
 def originals(paths):
@@ -94,7 +94,7 @@ def originals(paths):
                     yield session, row
 
 
-def check_handoff(snapshot, path, expected, choice, project, project_id):
+def check_handoff(snapshot, path, expected, choice, project, project_id, *, decision_at=0):
     require(not snapshot["awaiting_transcript"] and not snapshot["excluded"]
             and not snapshot["pending"] and not snapshot["failed"], "Incomplete recall.")
     evidence = snapshot["evidence"]
@@ -113,7 +113,10 @@ def check_handoff(snapshot, path, expected, choice, project, project_id):
                 and datetime.fromisoformat(origin["sent_at"]) == datetime.fromisoformat(row["timestamp"]),
                 "Original dialogue or attribution changed.")
 
-    decision, = [item for item in evidence if choice in item["text"]]
+    # A rejected starting point and a later decision can name the same
+    # technology. The scenario determines which message must be cited.
+    decision = evidence[decision_at]
+    require(choice in decision["text"] and decision["role"] == "lead", "Unexpected deciding passage.")
     checks = [("database", choice, "confirmed", decision)]
     if REPLY in expected:
         checks.append(("suggestion", "Cedar", "suggested", evidence[1]))
@@ -147,7 +150,7 @@ def run(db, folder):
     require(resume(folder, session, CHANGE, ACK) == path, "Resume did not append to this session.")
     with follower(db) as child:
         wait_for_scan(child, db, path, 4)
-        after = read_handoff(db, path, (PROMPT, REPLY, CHANGE, ACK), "AspenDB")
+        after = read_handoff(db, path, (PROMPT, REPLY, CHANGE, ACK), "AspenDB", decision_at=2)
     require(after[:2] == before, "Restart changed an original source.")
     check_change(db, "WillowDB", before[0], after[2])
 
@@ -166,7 +169,7 @@ def forked(db, folder):
     paths = generate_fork(folder, first, second, ACK, grandchild=third)
     with follower(db) as child:
         wait_for_scan(child, db, paths, 6)
-        items = read_handoff(db, paths, (first, ACK, second, ACK, third, ACK), "BayDB")
+        items = read_handoff(db, paths, (first, ACK, second, ACK, third, ACK), "BayDB", decision_at=4)
     require(len({item["source_id"] for item in items}) == 6
             and len({item["origin"]["message_id"] for item in items}) == 6,
             "Fork lost or duplicated an original.")
@@ -183,6 +186,20 @@ def forked(db, folder):
     check_change(db, "ElmDB", items[0], items[2])
     require(not any(a["key"] == "database" and a["status"] == "confirmed" for a in older["answers"]),
             "Forgetting the newest fork revived a superseded database.")
+
+
+def reconciled_fork(db, folder):
+    # A mismatched starting point cannot hide an inherited choice from
+    # a later explicit resolution in the same branch.
+    first = "I chose PostgreSQL as the database."
+    disputed = "We switched from SQLite to MySQL."
+    decision = "Actually, use SQLite instead."
+    paths = generate_fork(folder, first, disputed, ACK, grandchild=decision)
+    with follower(db) as child:
+        wait_for_scan(child, db, paths, 6)
+        items = read_handoff(db, paths, (first, ACK, disputed, ACK, decision, ACK), "SQLite", decision_at=4)
+    check_change(db, "PostgreSQL", items[0], items[4])
+    check_change(db, "MySQL", items[2], items[4])
 
 
 def reverted(db, folder):
@@ -312,7 +329,7 @@ def steered(db, folder):
     with follower(db) as child:
         path = generate_steered(folder, *STEERED)
         wait_for_scan(child, db, path, 3)
-        items = read_handoff(db, path, STEERED, "NorthDB")
+        items = read_handoff(db, path, STEERED, "NorthDB", decision_at=1)
     require(len({e["origin"]["turn_id"] for e in items}) == 1
             and len({e["origin"]["message_id"] for e in items}) == 3
             and len({e["source_id"] for e in items}) == 3, "Lost a message in one turn.")
@@ -328,7 +345,7 @@ def steered(db, folder):
         require(not hidden["evidence"] and not hidden["answers"] and not hidden["summary"],
                 "Replay revived a forgotten turn.")
     gm(db, "restore", "--project", PROJECT, "--source-id", items[2]["source_id"])
-    require(read_handoff(db, path, STEERED, "NorthDB") == items, "Turn restoration lost history.")
+    require(read_handoff(db, path, STEERED, "NorthDB", decision_at=1) == items, "Turn restoration lost history.")
 
 
 def split_followup(path):
@@ -411,6 +428,7 @@ if __name__ == "__main__":
         exercise(forked)
         exercise(reverted)
         exercise(origins)
+        exercise(reconciled_fork)
     except (Exception, KeyboardInterrupt) as error:
         raise SystemExit(f"Codex rehearsal failed ({type(error).__name__}).") from None
     print("Fresh MCP readers found WillowDB, then AspenDB after an offline change.")
@@ -421,4 +439,5 @@ if __name__ == "__main__":
     print("Two forks kept six originals. Forgetting BayDB revived neither ElmDB nor MapleDB.")
     print("A revert preserved ThornDB as history and recovered RoseDB after an index outage.")
     print("One profile kept two Atlas projects, Lantern and a personal conversation distinct across a restart.")
+    print("One explicit decision settled two conflicting accounts across inherited conversations.")
     print("Temporary Codex profiles and databases were removed.")

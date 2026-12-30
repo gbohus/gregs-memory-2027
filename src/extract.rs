@@ -126,12 +126,37 @@ fn disavows_choice(sentence: &str) -> bool {
         r"(?:dev|development|testing|test|staging|local|sandbox|demo|prototype|pilot)",
         r"(?: environment)?(?: only)?|not (?:for |in )?(?:prod|production)|",
         r"not (?:my|our|a|the) (?:final )?(?:decision|call|choice)|",
-        r"(?:just |only )?(?:a )?(?:suggestion|proposal)|",
+        r"(?:here(?:'s| is) )?(?:just |only )?(?:a |my |our )?(?:suggestion|proposal|recommendation)|",
         r"(?:here(?:'s| is) )?what (?:[\w'-]+ ){1,6}(?:said|suggested|proposed|recommended)",
         r"(?:,? not (?:my|our) (?:decision|call|choice))?|",
         r"(?:(?:i(?:'m| am)|we(?:'re| are)) )?(?:still )?(?:undecided|deciding|not ready to decide)|",
         r"(?:i|we) (?:haven't|have not) decided(?: yet)?|nothing (?:is )?final|not approved)"
     ).is_match(sentence)
+}
+
+// Match a complete standalone switch. A condition, quotation or second
+// sentence could change its meaning. Never infer the old value from context.
+fn standalone_switch(text: &str, role: Role) -> Option<Claim> {
+    let c = clause!(
+        r"(?:actually,? )?(?:(?:please )?use ([\w+#-]+) instead|",
+        r"(?:(?:we(?:'re| are)|i(?:'m| am)) (?:switching|moving)|(?:we|i) (?:switched|moved)) ",
+        r"from ([\w+#-]+) to ([\w+#-]+))(?: for this project)?[.!]?"
+    )
+    .captures(text.trim())?;
+    let to = c.get(1).or_else(|| c.get(3))?.as_str();
+    let key = technology(to)?;
+    let from = c.get(2).map(|v| v.as_str());
+    if from.is_some_and(|old| technology(old) != Some(key)) {
+        return None;
+    }
+    Some(Claim {
+        key: key.into(),
+        value: to.into(),
+        previous_value: from.map(str::to_owned),
+        kind: interpreted(role, key, Kind::Change),
+        effective_on: None,
+        reason: None,
+    })
 }
 
 pub fn extract(m: &Message) -> Vec<Claim> {
@@ -157,6 +182,9 @@ fn extract_with_coverage(m: &Message) -> (Vec<Claim>, bool) {
     // Splitting a quote first could turn an embedded second sentence into a
     // new instruction by the person quoting it. Abstain on the entire passage.
     let normalized = m.text.replace('’', "'");
+    if let Some(change) = standalone_switch(&normalized, m.role) {
+        return (vec![change], true);
+    }
     // A leading “scratch that” has no target of its own. A separately
     // expressed change or reopening can still specify an exact subject.
     let restatement =
@@ -208,6 +236,7 @@ fn extract_with_coverage(m: &Message) -> (Vec<Claim>, bool) {
             out.push(Claim {
                 key: key.into(),
                 value,
+                previous_value: None,
                 kind: interpreted(m.role, key, kind),
                 effective_on,
                 reason: reason.map(str::to_owned),
@@ -707,6 +736,9 @@ mod tests {
             "See you later!",
             "If approved, use Rust.",
             "Use Rust if tests pass.",
+            "Here is my suggestion. We are moving to MySQL.",
+            "Actually, use MySQL instead. For staging only.",
+            "We switched from Rust to MySQL.",
             "I didn't choose Rust.",
             "I chose Rust?",
             "We chose Rust or Python.",

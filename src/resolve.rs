@@ -413,7 +413,51 @@ fn history<'a>(
     {
         order_choices(&mut facts, endings);
     }
+    check_predecessors(&mut facts, endings);
     facts
+}
+
+// “From A to B” cannot settle a competing choice of C. Compare against the
+// active evidence at that point, allowing ordinary aliases. A mismatch stays
+// visible as a disagreement and creates no invented replacement edge.
+fn check_predecessors(facts: &mut [Fact], endings: &Endings) {
+    let mut switches: Vec<_> = facts
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.reset && f.claim.previous_value.is_some())
+        .map(|(i, f)| (f.date, f.origin.sent_at, i))
+        .collect();
+    switches.sort_unstable();
+    for (_, _, i) in switches {
+        let new = &facts[i];
+        let Some(from) = &new.claim.previous_value else {
+            continue;
+        };
+        let earlier = |f: &Fact| f.precedes(new.date, Some(new.origin), endings);
+        let mut previous: Vec<_> = facts
+            .iter()
+            .filter(|f| {
+                earlier(f)
+                    && f.corrected_on.is_none()
+                    && !f.replaced_by.iter().any(|&j| earlier(&facts[j]))
+                    && !endings.ended(f, Some(new.date))
+            })
+            .collect();
+        retain_active(&mut previous);
+        if previous.iter().any(|old| {
+            old.status == Status::Confirmed && !same_value(&new.claim.key, &old.claim.value, from)
+        }) {
+            facts[i].reset = false;
+            // This apparent switch may have cut off earlier decisions in
+            // an inherited prefix. Let a later resolution see all of them.
+            if facts.iter().any(|f| f.replaced_by.contains(&i)) {
+                for old in facts.iter_mut() {
+                    old.replaced_by.clear();
+                }
+                order_choices(facts, endings);
+            }
+        }
+    }
 }
 
 fn priority(fact: &Fact) -> u8 {
@@ -431,17 +475,21 @@ fn priority(fact: &Fact) -> u8 {
 // Keep each speaker's spelling in their citation. Restrict case folding
 // and the one supported alias to technology names, never identities.
 fn equivalent(a: &Claim, b: &Claim) -> bool {
+    same_value(&a.key, &a.value, &b.value)
+}
+
+fn same_value(key: &str, a: &str, b: &str) -> bool {
     let postgres =
         |v: &str| v.eq_ignore_ascii_case("postgres") || v.eq_ignore_ascii_case("postgresql");
-    match a.key.as_str() {
-        "database" if postgres(&a.value) && postgres(&b.value) => true,
+    match key {
+        "database" if postgres(a) && postgres(b) => true,
         "database"
         | "engine"
         | "language"
         | "default.language"
         | "default.language.new_services"
-        | "default.language.new_projects" => a.value.eq_ignore_ascii_case(&b.value),
-        _ => a.value == b.value,
+        | "default.language.new_projects" => a.eq_ignore_ascii_case(b),
+        _ => a == b,
     }
 }
 
@@ -731,6 +779,7 @@ mod tests {
             claims: vec![Claim {
                 key: key.into(),
                 value: value.into(),
+                previous_value: None,
                 kind,
                 effective_on: None,
                 reason: None,
@@ -1015,6 +1064,7 @@ mod tests {
         promise.claims.push(Claim {
             key: "migration.owner".into(),
             value: promise.message.speaker.clone(),
+            previous_value: None,
             kind: Kind::Commitment,
             effective_on: None,
             reason: None,

@@ -31,6 +31,20 @@ The unrelated question was “What is 23 times 17?”
 
 Each CLI process ran in a new empty directory with temporary read-only MCP access bound to one scope. The CLI skipped saved memory and user configuration. Hooks, apps, plugins, shell tools, search and subagents were disabled. The user did not specify a tool. The MCP server supplied usage guidance, and a response schema supplied field names without expected values. These are structured CLI trials. They do not establish automatic discovery in ordinary desktop conversations or performance across models. The tested database names and dates are fictional. The study measured neither time nor cost.
 
+## A later decision in ordinary wording
+
+A separate exercise used a fresh MCP process for each of 20 variations on the [fictional Lantern dialogue](../../.agents/skills/empirical-research/references/lantern-inputs.md). Each project had the January 3 PostgreSQL decision, inventory complete and schema preparation due. Only the next message or its speaker changed. The reader had to get the current answer, original source, direct replacement link and next step right while preserving the January 3 history. No model was involved in this comparison.
+
+| January 4 message | Earlier reader | Revised reader |
+| --- | ---: | ---: |
+| Five clear switches, including “Actually, use MySQL instead” and “We switched from Postgres to MySQL” | 1 of 5 | 5 of 5 |
+| One change from SQLite, inconsistent with the earlier PostgreSQL record | 0 of 1 | 1 of 1 |
+| Fourteen controls including questions, a participant, an assistant, suggestions, a different project, a staging limit and a quotation | 13 of 14 | 14 of 14 |
+
+The [earlier reader](https://github.com/gbohus/gregs-memory-2027/commit/6844ac6ca326e2189e92c6ded4d4e3e16f4db322) kept offering preparation after four explicit switches. It also treated “Here is my suggestion. We are moving to MySQL.” as approval. Reprocessing the same records kept the original messages and completed work. These selected examples guided the change, so they cannot estimate general language accuracy.
+
+The [late evidence case](../../tests/lifecycle.rs) checks whether a delayed message can explain why a switch named a different starting point. The [native conversation exercise](../../scripts/rehearse_codex.py) also checks an explicit resolution in a fork. The verifier checks the exact deciding message because an earlier disputed account may already mention the winning name.
+
 ## Repeat the exercise
 
 The original server offered only `resume_task` and `recall`. The `expected_tools_only` check keeps that original criterion for this known task. A newer reader that also checks `review_work` or `trace_memory` will miss that one check even if it gives the correct answer. Evaluate the decision, evidence, review status and next step separately.

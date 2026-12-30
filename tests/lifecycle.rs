@@ -60,6 +60,52 @@ fn say(project: &str, source: &str, day: u32, text: &str) -> Capture {
 
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
+async fn a_named_switch_waits_for_its_missing_predecessor() -> Result<()> {
+    let db = lab().await?;
+    let p = "unexplained-switch";
+    db.capture(say(p, A, 2, "I chose PostgreSQL as the database."))
+        .await?;
+    db.drain().await?;
+    db.plan(p, "build", &["database".into()], &["prepare".into()])
+        .await?;
+    db.capture(say(p, C, 4, "We switched from SQLite to MySQL."))
+        .await?;
+    db.drain().await?;
+    let blocked = db.resume(p, "build").await?;
+    assert!(blocked.next_step.is_none() && blocked.decision_question.is_some());
+    let trace = db.trace_memory(Some(p), None, Some(A)).await?;
+    assert_eq!(trace["matches"][0]["superseded_by"], json!([]));
+
+    // The intervening decision arrives late. It explains the discrepancy
+    // without asking the lead again or inventing a direct A to C switch.
+    let mut middle = say(p, B, 3, "Actually, use SQLite instead.");
+    middle.message.learned_on = NaiveDate::from_ymd_opt(2027, 1, 5).unwrap();
+    db.capture(middle).await?;
+    db.drain().await?;
+    let revised = db.resume(p, "build").await?;
+    assert!(revised.next_step.is_none() && revised.decision_question.is_none());
+    assert_eq!(revised.current[0].value.as_deref(), Some("MySQL"));
+    for (from, to) in [(A, B), (B, C)] {
+        let trace = db.trace_memory(Some(p), None, Some(from)).await?;
+        let links = trace["matches"][0]["superseded_by"].as_array().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["to"]["source_id"], to);
+    }
+    let then = db
+        .recall(
+            p,
+            Lens {
+                known_by: NaiveDate::from_ymd_opt(2027, 1, 4),
+                as_of: None,
+            },
+        )
+        .await?;
+    assert_eq!(then.answers[0].status, Status::Conflict);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
 async fn forgetting_is_reversible_and_revocation_cuts_off_every_route_to_a_choice() -> Result<()> {
     let db = lab().await?;
     for (day, source, text) in [

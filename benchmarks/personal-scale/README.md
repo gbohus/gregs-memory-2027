@@ -112,7 +112,7 @@ The [updated reader](https://github.com/gbohus/gregs-memory-2027/commit/793c2bc4
 
 ### Reproduce the comparison
 
-Build the earlier and updated debug binaries in separate checkouts with the locked dependencies. Keep the earlier executable available at a separate path. With the current lab running, invoke the [comparison](groups.py) from the updated checkout.
+For the recorded repeat, build the earlier debug binary at `02a0446` and the updated binary at `793c2bc` in separate checkouts with the locked dependencies. Later builds that reprocess the evidence on upgrade are unsuitable for timing against that baseline. Keep the earlier executable available at a separate path. With the current lab running, invoke the [comparison](groups.py) from the updated checkout.
 
 ```sh
 python3 -B benchmarks/personal-scale/groups.py /path/to/earlier/gm target/debug/gm
