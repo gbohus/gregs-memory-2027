@@ -131,13 +131,7 @@ impl<'a> Fact<'a> {
         let status = match (message.role, claim.kind, claim.key.as_str()) {
             (Role::Agent, _, _) => Status::Suggested,
             (_, Kind::Question | Kind::Open, _) => Status::Open,
-            (
-                Role::Lead,
-                Kind::Preference,
-                "default.language"
-                | "default.language.new_services"
-                | "default.language.new_projects",
-            ) => Status::Confirmed,
+            (Role::Lead, _, _) if claim.explicit_default() => Status::Confirmed,
             (_, _, key) if key.starts_with("default.") => Status::Suggested,
             (_, Kind::Proposal | Kind::Inference | Kind::Preference, _) => Status::Suggested,
             (Role::Lead, Kind::Decision | Kind::Resolution | Kind::Change, _) => Status::Confirmed,
@@ -190,11 +184,12 @@ impl<'a> Fact<'a> {
     fn can_order_with(&self, other: &Origin, context: &Endings) -> bool {
         let a = self.origin;
         self.message.role == Role::Lead
-            && matches!(self.claim.key.as_str(), "database" | "language" | "engine")
-            && matches!(
-                self.claim.kind,
-                Kind::Decision | Kind::Change | Kind::Resolution | Kind::Open
-            )
+            && (self.claim.explicit_default()
+                || (matches!(self.claim.key.as_str(), "database" | "language" | "engine")
+                    && matches!(
+                        self.claim.kind,
+                        Kind::Decision | Kind::Change | Kind::Resolution | Kind::Open
+                    )))
             && self.message.said_on == self.date
             && a.sent_at.is_some_and(|t| t.date_naive() == self.date)
             && other.sent_at.is_some_and(|t| t.date_naive() == self.date)

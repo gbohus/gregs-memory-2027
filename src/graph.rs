@@ -25,10 +25,9 @@ fn native_author(e: &Evidence) -> Option<Author<'_>> {
 
 fn explicit_choice(e: &Evidence, key: &str) -> bool {
     let mut claims = e.claims.iter().filter(|c| c.key == key);
-    claims
-        .next()
-        .is_some_and(|c| matches!(c.kind, Kind::Decision | Kind::Change | Kind::Resolution))
-        && claims.next().is_none()
+    claims.next().is_some_and(|c| {
+        c.explicit_default() || matches!(c.kind, Kind::Decision | Kind::Change | Kind::Resolution)
+    }) && claims.next().is_none()
 }
 
 // A native prompt edit creates a distinct source. A verified cut tells us

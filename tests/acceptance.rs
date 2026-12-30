@@ -378,6 +378,75 @@ async fn repeated_inferences_require_explicit_approval_for_a_standing_instructio
 
 #[tokio::test]
 #[ignore = "requires scripts/lab test"]
+async fn a_direct_change_settles_only_the_named_default_and_preserves_its_history() -> Result<()> {
+    use greg_memory::handoff::Review;
+    let store = lab().await?;
+    let project = "service-defaults";
+    let key = "default.language.new_services";
+    for (id, statement) in [
+        ("project", "We chose Go for this project."),
+        ("prior", "Use Python by default for new services."),
+    ] {
+        store.capture(lead(project, id, 1, statement)).await?;
+    }
+    drain(&store).await?;
+    store
+        .plan(project, "setup", &[key.into()], &["prepare".into()])
+        .await?;
+    store
+        .capture(lead(
+            project,
+            "other",
+            2,
+            "Always use Java for new services.",
+        ))
+        .await?;
+    let update = "From now on, make Rust the default language for new services.";
+    store
+        .capture(from(
+            lead(project, "suggestion", 3, update),
+            "Assistant",
+            Role::Agent,
+        ))
+        .await?;
+    drain(&store).await?;
+    let unresolved = store.resume(project, "setup").await?;
+    assert_eq!(unresolved.review[key], Review::Disputed);
+    assert!(unresolved.decision_question.is_some());
+    store
+        .capture(lead(project, "instruction", 4, update))
+        .await?;
+    drain(&store).await?;
+    let now = fresh(project, Lens::default()).await?;
+    confirmed(&now, "language", "Go");
+    let rule = confirmed(&now, key, "Rust");
+    assert_eq!(rule.citations.len(), 1);
+    assert_eq!(rule.citations[0].source_id, "instruction");
+    let changed = store.resume(project, "setup").await?;
+    assert_eq!(changed.review[key], Review::Changed);
+    assert!(changed.decision_question.is_none() && changed.next_step.is_none());
+    confirmed(&fresh(project, as_of(1)).await?, key, "Python");
+    for earlier in ["prior", "other"] {
+        let history = store
+            .trace_memory(Some(project), None, Some(earlier))
+            .await?;
+        let link = &history["matches"][0]["superseded_by"][0];
+        assert_eq!(link["to"]["source_id"], "instruction");
+        assert_eq!(link["reason"], "resolution");
+    }
+    store.forget(project, "instruction").await?;
+    let parked = fresh(project, Lens::default()).await?;
+    assert!(
+        !parked
+            .answers
+            .iter()
+            .any(|a| a.key == key && a.status == Status::Confirmed)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/lab test"]
 async fn only_a_correction_changes_the_original_commitment() -> Result<()> {
     let store = lab().await?;
     let promise = "I’ll migrate the app by January 8 because the current design struggles with concurrent writes.";

@@ -180,6 +180,18 @@ pub struct Claim {
     pub reason: Option<String>,
 }
 
+impl Claim {
+    pub(crate) fn explicit_default(&self) -> bool {
+        matches!(self.kind, Kind::Preference | Kind::Resolution)
+            && matches!(
+                self.key.as_str(),
+                "default.language"
+                    | "default.language.new_services"
+                    | "default.language.new_projects"
+            )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     #[serde(flatten)]

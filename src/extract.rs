@@ -288,20 +288,30 @@ fn parse(body: &str, question: bool, m: &Message) -> Vec<Candidate> {
         return vec![("default.language", c[1].into(), Inference)];
     }
     if let Some(c) = clause!(
-        r"(?:from now on,? )?(?:use ([\w+#-]+) by default|always use ([\w+#-]+)|make ([\w+#-]+) the default language)",
-        r"(?: for (?:all )?new (services|projects))?"
+        r"(?:(?<reset>from now on),? )?(?:use (?<use>[\w+#-]+) by default|",
+        r"always use (?<always>[\w+#-]+)|make (?<language>[\w+#-]+) the default language)",
+        r"(?: for (?:all )?new (?<scope>services|projects))?"
     )
     .captures(body)
-        && let Some(value) = c.iter().skip(1).flatten().next()
+        && let Some(value) = c.name("use").or(c.name("always")).or(c.name("language"))
         && (technology(value.as_str()) == Some("language")
-            || (c.get(3).is_some() && valid_name(value.as_str())))
+            || (c.name("language").is_some() && valid_name(value.as_str())))
     {
-        let key=match c.get(4) {
-            Some(noun) if noun.as_str().eq_ignore_ascii_case("services")=>"default.language.new_services",
-            Some(_)=>"default.language.new_projects",
-            None=>"default.language"
+        let key = match c.name("scope") {
+            Some(noun) if noun.as_str().eq_ignore_ascii_case("services") => {
+                "default.language.new_services"
+            }
+            Some(_) => "default.language.new_projects",
+            None => "default.language",
         };
-        return vec![(key, value.as_str().into(), Preference)];
+        // A lead can explicitly replace this particular standing choice.
+        // The same words from an agent remain an inference, never a reset.
+        let kind = if m.role == Role::Lead && c.name("reset").is_some() {
+            Resolution
+        } else {
+            Preference
+        };
+        return vec![(key, value.as_str().into(), kind)];
     }
     if let Some(c) = clause!(
         r"(?:we|i) (?:changed|switched) (?:the|our) ",
