@@ -1,9 +1,11 @@
 //! Local Codex rehearsal. The operator supplies fictional hook envelopes or a
 //! complete synthetic transcript snapshot on stdin. No user files are opened.
 mod deliveries;
+mod edit;
 mod exec_fixture;
 mod follow;
 mod hooks;
+mod index;
 mod privacy;
 mod transcript;
 
@@ -105,6 +107,8 @@ pub struct Status {
 #[derive(Clone, Copy)]
 struct ExecFixture<'a> {
     id: &'a str,
+    generation: Option<uuid::Uuid>,
+    inherited: Option<crate::model::HistoryBase>,
     fork: Option<crate::model::Fork>,
     cwd: &'a str,
     project: Option<&'static str>,
@@ -112,6 +116,9 @@ struct ExecFixture<'a> {
 
 struct Cursor {
     conversation_id: String,
+    edit: edit::Edit,
+    generation: Option<uuid::Uuid>,
+    inherited: Option<crate::model::HistoryBase>,
     fork: Option<crate::model::Fork>,
     project: Option<&'static str>,
     offset: usize,
@@ -189,6 +196,9 @@ impl Session<'_> {
                 && self.id.len() > 8,
             "Only sim- projects and fiction- sessions are supported"
         );
+        let generation = exec
+            .and_then(|fixture| fixture.generation)
+            .map(|id| id.to_string());
         let mut client = db.client().await?;
         let tx = client.transaction().await?;
         if !matches!(
@@ -231,20 +241,28 @@ impl Session<'_> {
         // on a write. Publish only the gap. A crash leaves a recoverable hold.
         let tx = if let (Some(file), Action::Follow(_, at)) = (&file, action) {
             let len = i64::try_from(file.len())?;
-            tx.execute(
-                "UPDATE gm.intake_sessions SET partial=true,
+            let changed = tx
+                .execute(
+                    "UPDATE gm.intake_sessions SET partial=true,
+                     routing_hold=(native_generation IS DISTINCT FROM $6),
                      partial_since=COALESCE(partial_since,$4),hook_mode='signal'
                  WHERE session_id=$1 AND project=$2 AND projectless=$3
-                   AND cursor_bytes<$5 AND NOT partial",
-                &[
-                    &self.id,
-                    &self.project,
-                    &self.projectless,
-                    &at.date_naive(),
-                    &len,
-                ],
-            )
-            .await?;
+                   AND (cursor_bytes<$5 OR native_generation IS DISTINCT FROM $6) AND NOT partial",
+                    &[
+                        &self.id,
+                        &self.project,
+                        &self.projectless,
+                        &at.date_naive(),
+                        &len,
+                        &generation,
+                    ],
+                )
+                .await?;
+            // An earlier follower may have waited for a newer one. Never
+            // reopen its completed checkpoint using a stale file selection.
+            if changed > 0 {
+                file.verify_selection().await?;
+            }
             tx.commit().await?;
             client.transaction().await?
         } else {
@@ -252,11 +270,18 @@ impl Session<'_> {
         };
         // Serialize only this session. A message, exclusion and cursor commit
         // together. Failure rolls back the entire input batch.
-        let row = tx.query_opt("SELECT cursor_bytes,prefix_digest,active_turn,partial,paused,resume_after,hook_mode
+        let row = tx.query_opt("SELECT cursor_bytes,prefix_digest,active_turn,partial,paused,resume_after,hook_mode,
+              native_generation, inherited_digest, routing_hold,pending_edit
             FROM gm.intake_sessions WHERE session_id=$1 AND project=$2 AND projectless=$3 FOR UPDATE",
             &[&self.id,&self.project,&self.projectless]).await?
             .ok_or_else(||anyhow::anyhow!("No matching fictional session"))?;
+        let existing_generation: Option<String> = row.try_get(7)?;
+        let switching = existing_generation != generation;
+        ensure!(!switching || generation.is_some(), "Missing native version");
         let mut state = Cursor {
+            edit: edit::Edit::new(row.try_get(8)?, row.try_get(10)?),
+            generation: None,
+            inherited: None,
             fork: exec.and_then(|source| source.fork),
             conversation_id: exec.map_or(self.id, |source| source.id).to_owned(),
             project: exec.map_or((!self.projectless).then_some("Atlas"), |source| {
@@ -265,7 +290,8 @@ impl Session<'_> {
             offset: usize::try_from(row.try_get::<_, i64>(0)?)?,
             digest: row.try_get(1)?,
             active_turn: row.try_get(2)?,
-            partial: row.try_get(3)?,
+            partial: row.try_get::<_, bool>(3)?
+                && !(file.is_some() && row.try_get::<_, bool>(9)?),
             paused: row.try_get(4)?,
             resume_after: row.try_get(5)?,
         };
@@ -302,11 +328,27 @@ impl Session<'_> {
                     let resuming = matches!(action, Action::Resume(..));
                     ensure!(!resuming || state.paused, "The session is not paused");
                     if let Some(file) = &mut file {
+                        if let Some(fixture) = exec
+                            && generation.is_some()
+                        {
+                            file.prepare(
+                                self,
+                                &tx,
+                                &mut state,
+                                fixture,
+                                at,
+                                switching.then_some(existing_generation.as_deref()),
+                            )
+                            .await?;
+                        }
                         let len = usize::try_from(file.len())?;
                         observed = Some(
                             self.reconcile(&tx, &mut state, &mut file.reader, len, at, exec)
                                 .await?,
                         );
+                        if generation.is_some() {
+                            self.finish_edit(&tx, &mut state.edit, switching).await?;
+                        }
                     } else {
                         ensure!(
                             bytes.len() <= MAX_SNAPSHOT,
@@ -371,6 +413,7 @@ impl Session<'_> {
         // An append can leave a verified checkpoint. Keep answers withheld
         // until the next scan consumes the additional bytes.
         if let Some(file) = &mut file {
+            file.verify_selection().await?;
             state.partial |= file
                 .verify_append(observed.context("Missing transcript digest")?)
                 .await?;
@@ -382,7 +425,9 @@ impl Session<'_> {
             tx.execute(
                 "UPDATE gm.intake_sessions SET cursor_bytes=$2,prefix_digest=$3,
                 active_turn=$4,partial=$5,paused=$6,resume_after=$7,
-                partial_since=CASE WHEN $5 THEN COALESCE(partial_since,$8::date) END WHERE session_id=$1",
+                partial_since=CASE WHEN $5 THEN COALESCE(partial_since,$8::date) END,
+                native_generation=$9,inherited_digest=$10,routing_hold=false,pending_edit=$11
+                WHERE session_id=$1",
                 &[
                     &self.id,
                     &(state.offset as i64),
@@ -392,6 +437,9 @@ impl Session<'_> {
                     &state.paused,
                     &state.resume_after,
                     &seen,
+                    &generation,
+                    &state.edit.digest,
+                    &state.edit.pending,
                 ],
             )
             .await?;
@@ -433,9 +481,13 @@ impl Session<'_> {
         at: DateTime<Utc>,
         exec: Option<ExecFixture<'_>>,
     ) -> Result<Sha256> {
-        let parse = |chunk: &[u8], first, turn: &mut Option<String>| match exec {
-            Some(source) => exec_fixture::parse(chunk, source, first, turn),
-            None => transcript::parse(chunk, self.id, self.cwd(), first, turn),
+        state.generation = exec.and_then(|fixture| fixture.generation);
+        state.inherited = exec.and_then(|fixture| fixture.inherited);
+        let parse = |chunk: &[u8], first, turn: &mut Option<String>, ordinal: Option<&mut u64>| {
+            match exec {
+                Some(source) => exec_fixture::parse(chunk, source, first, turn, ordinal),
+                None => transcript::parse(chunk, self.id, self.cwd(), first, turn),
+            }
         };
         ensure!((1..=9999).contains(&at.year()), "Unsupported receipt date");
         ensure!(len >= state.offset, "Transcript was shortened");
@@ -473,7 +525,7 @@ impl Session<'_> {
                 while offset < state.offset {
                     read_record(&mut input, state.offset - offset, &mut chunk).await?;
                     ensure!(chunk.ends_with(b"\n"), "Invalid checkpoint boundary");
-                    let event = parse(&chunk, offset == 0, &mut active)?;
+                    let event = parse(&chunk, offset == 0, &mut active, None)?;
                     offset += chunk.len();
                     if let Event::Message { turn, part, .. } = &event
                         && turns.contains(&(turn.as_str(), part.key()))
@@ -490,7 +542,13 @@ impl Session<'_> {
                 state.partial = true;
                 break;
             }
-            let event = parse(&chunk, state.offset == 0, &mut state.active_turn)?;
+            let event = parse(
+                &chunk,
+                state.offset == 0,
+                &mut state.active_turn,
+                state.edit.ordinal.as_mut(),
+            )?;
+            state.edit.observe(&event);
             // The native position includes the whole record, up to the next byte.
             state.offset += chunk.len();
             self.apply_event(tx, state, event, at).await?;

@@ -1,4 +1,4 @@
-"""Steer, interrupt or fork fictional turns in an isolated Codex app-server."""
+"""Steer, interrupt, fork or revert fictional turns in an isolated Codex app-server."""
 
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
@@ -16,7 +16,22 @@ from codex_fixture import CLI, _DIRECTORIES, _MARKER, _fixture, _private
 _CLIENT = "memory_steer_fixture"
 
 
-def _conversation(root, port, started, release, prompts, action):
+def _rollout(root, session, parent=None, *, replacement=False):
+    suffix = "_*" if replacement else ""
+    path, = (root / "codex/sessions").glob(f"*/*/*/rollout-*-{session}{suffix}.jsonl")
+    if path.is_symlink() or not path.is_file() or path.lstat().st_nlink != 1:
+        raise RuntimeError("Expected a private rollout.")
+    with path.open("rb") as stream:
+        meta = json.loads(stream.readline(64 * 1024))["payload"]
+    if (meta.get("id") != session or meta.get("session_id") != session
+            or meta.get("source") != "vscode" or meta.get("originator") != _CLIENT
+            or meta.get("model_provider") != "fixture" or meta.get("cwd") != str(root / "work")
+            or meta.get("forked_from_id") != parent):
+        raise RuntimeError("Unexpected app-server source.")
+    return path
+
+
+def _conversation(root, port, started, release, prompts, action, before_revert):
     env = dict(HOME=root / "home", CODEX_HOME=root / "codex", TMPDIR=root / "tmp",
                PATH="/usr/bin:/bin")
     provider = ('model_providers.fixture={name="Fictional",'
@@ -75,18 +90,28 @@ def _conversation(root, port, started, release, prompts, action):
             send(method="initialized", params={})
             options = dict(modelProvider="fixture", model="fixture", cwd=str(root / "work"),
                            sandbox="read-only")
-            if action != "fork":
+            if action in ("steer", "interrupt"):
                 options["threadSource"] = "user"
             result = request("thread/start", **options)
             session = str(UUID(result["thread"]["id"]))
             sessions = [session]
             turn = request("turn/start", threadId=session,
                            input=[dict(type="text", text=prompts[0])])["turn"]["id"]
-            if action == "fork":
+            if action in ("fork", "revert"):
                 finish(turn)
                 for text in prompts[1:]:
-                    branch = request("thread/fork", threadId=sessions[-1], **options)
-                    sessions.append(str(UUID(branch["thread"]["id"])))
+                    if action == "fork":
+                        branch = request("thread/fork", threadId=sessions[-1], **options)
+                        sessions.append(str(UUID(branch["thread"]["id"])))
+                    else:
+                        before_revert(_rollout(root, session))
+                        result = request("thread/revert", threadId=session, beforeTurnId=turn)
+                        current = _rollout(root, session, replacement=True)
+                        suffix = UUID(current.stem.rsplit("_", 1)[1])
+                        if (not current.stem.endswith(f"-{session}_{suffix}")
+                                or result["thread"]["id"] != session
+                                or Path(result["thread"]["path"]) != current):
+                            raise RuntimeError("Codex did not select the replacement rollout.")
                     turn = request("turn/start", threadId=sessions[-1],
                                    input=[dict(type="text", text=text)])["turn"]["id"]
                     finish(turn)
@@ -131,7 +156,13 @@ def generate_fork(root: Path, prompt: str, followup: str, reply: str, *, grandch
     return _generate(root, prompts, reply, "fork")
 
 
-def _generate(root, prompts, reply, action):
+def generate_reverted(root: Path, prompt: str, replacement: str, reply: str, before_revert) -> Path:
+    """Let the reader admit the first turn before Codex replaces it offline."""
+    path, = _generate(root, (prompt, replacement), reply, "revert", before_revert)
+    return path
+
+
+def _generate(root, prompts, reply, action, before_revert=None):
     _private(root)
     if any(root.iterdir()) or not all(t.strip() for t in (*prompts, reply)):
         raise ValueError("Use an empty private directory and nonempty fictional dialogue.")
@@ -152,8 +183,8 @@ def _generate(root, prompts, reply, action):
                 pass  # Codex may cancel the in-flight response when the steer arrives.
 
     def respond(*args):
-        # A completed reply in each branch needs its own message ID.
-        handler = _fixture(reply) if action == "fork" else Delayed
+        # Each completed reply needs its own message ID.
+        handler = _fixture(reply) if action in ("fork", "revert") else Delayed
         handler(*args)
 
     with ExitStack() as rollback:
@@ -165,23 +196,13 @@ def _generate(root, prompts, reply, action):
             thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
-                sessions = _conversation(root, server.server_port, started, release, prompts, action)
+                sessions = _conversation(root, server.server_port, started, release, prompts, action,
+                                         before_revert)
             finally:
                 server.shutdown()
                 thread.join()
-        paths = []
-        for index, session in enumerate(sessions):
-            path, = (root / "codex/sessions").glob(f"*/*/*/rollout-*-{session}.jsonl")
-            if path.is_symlink() or not path.is_file() or path.lstat().st_nlink != 1:
-                raise RuntimeError("Expected one private rollout per session.")
-            with path.open("rb") as stream:
-                meta = json.loads(stream.readline(64 * 1024))["payload"]
-            if (meta.get("id") != session or meta.get("session_id") != session
-                    or meta.get("source") != "vscode" or meta.get("originator") != _CLIENT
-                    or meta.get("model_provider") != "fixture" or meta.get("cwd") != str(root / "work")
-                    or meta.get("forked_from_id") != (sessions[index - 1] if index else None)):
-                raise RuntimeError("Unexpected app-server source.")
-            paths.append(path)
+        paths = [_rollout(root, session, sessions[index - 1] if index else None,
+                          replacement=action == "revert") for index, session in enumerate(sessions)]
         marker = root / _MARKER
         with os.fdopen(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             rollback.callback(marker.unlink)

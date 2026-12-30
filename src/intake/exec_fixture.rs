@@ -184,7 +184,27 @@ fn harness_interruption(raw: &[u8], history: Option<&History>) -> bool {
         && piece.text.trim().ends_with("</turn_aborted>")
 }
 
-pub(super) fn header(raw: &[u8], session: &str) -> Result<(String, Option<Fork>)> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Route {
+    pub(super) cwd: String,
+    pub(super) fork: Option<Fork>,
+    pub(super) inherited: Option<HistoryBase>,
+    // The edit header repeats the original fork's ID and cut, but its
+    // byte offset belongs to an earlier file of this same conversation.
+    edited_fork: Option<(Uuid, Option<u64>)>,
+}
+impl Route {
+    pub(super) fn matches_fork(&self, expected: Option<Fork>) -> bool {
+        match self.edited_fork {
+            Some(tag) => {
+                expected.is_some_and(|f| (f.parent, f.base.map(|b| b.end_ordinal_exclusive)) == tag)
+            }
+            None => self.fork == expected,
+        }
+    }
+}
+
+pub(super) fn header(raw: &[u8], session: &str, edited: bool) -> Result<Route> {
     let header: Line<Header> =
         serde_json::from_slice(raw).map_err(|_| anyhow::anyhow!("Invalid Codex fixture header"))?;
     let p = header.payload;
@@ -211,6 +231,34 @@ pub(super) fn header(raw: &[u8], session: &str) -> Result<(String, Option<Fork>)
             && matches!(p.multi_agent_version.as_deref(), None | Some("disabled")),
         "Unexpected Codex fixture source"
     );
+    // After a revert Codex uses the same logical session ID. The new file
+    // can inherit a prefix of an older physical version of this session.
+    // This shape is only valid in an independently selected version file.
+    if edited {
+        ensure!(
+            p.originator == "memory_steer_fixture"
+                && p.history_mode.as_deref() == Some("paginated")
+                && (p.forked_from_id.is_some() || p.forked_from_ordinal_exclusive.is_none()),
+            "Unsupported native edit source"
+        );
+        match (p.history_base, header.ordinal) {
+            (None, Some(0)) => {}
+            (Some(base), Some(start))
+                if start > 0
+                    && !base.thread_id.is_nil()
+                    && base.end_byte_offset > 0
+                    && base.end_ordinal_exclusive == start => {}
+            _ => anyhow::bail!("Inconsistent native edit boundary"),
+        }
+        return Ok(Route {
+            cwd: p.cwd,
+            fork: None,
+            inherited: p.history_base,
+            edited_fork: p
+                .forked_from_id
+                .map(|parent| (parent, p.forked_from_ordinal_exclusive)),
+        });
+    }
     // A fork before the first turn names its parent but inherits no rows.
     // An earlier cut in a nested fork can refer directly to a grandparent.
     let fork = match (
@@ -244,7 +292,12 @@ pub(super) fn header(raw: &[u8], session: &str) -> Result<(String, Option<Fork>)
             "Invalid Codex fixture parent"
         );
     }
-    Ok((p.cwd, fork))
+    Ok(Route {
+        cwd: p.cwd,
+        fork,
+        inherited: None,
+        edited_fork: None,
+    })
 }
 
 pub(super) fn parse(
@@ -252,20 +305,35 @@ pub(super) fn parse(
     fixture: ExecFixture<'_>,
     first: bool,
     active_turn: &mut Option<String>,
+    next_ordinal: Option<&mut u64>,
 ) -> Result<Event> {
     let invalid = || anyhow::anyhow!("Invalid CLI fixture record");
     if first {
-        let (cwd, fork) = header(raw, fixture.id)?;
+        let route = header(raw, fixture.id, fixture.generation.is_some())?;
         ensure!(
-            cwd == fixture.cwd && fork == fixture.fork,
+            route.cwd == fixture.cwd
+                && route.matches_fork(fixture.fork)
+                && route.inherited == fixture.inherited,
             "Unexpected fixture location or ancestry"
         );
         *active_turn = None;
         return Ok(Event::Ignore);
     }
     let line: Line<Marker> = serde_json::from_slice(raw).map_err(|_| invalid())?;
-    if let Some(fork) = fixture.fork {
-        let start = fork.base.map_or(0, |base| base.end_ordinal_exclusive);
+    if let Some(expected) = next_ordinal {
+        ensure!(
+            line.ordinal == Some(*expected),
+            "Unexpected ordinal in inherited prefix"
+        );
+        *expected = expected
+            .checked_add(1)
+            .context("Invalid inherited ordinal")?;
+    }
+    if fixture.fork.is_some() || fixture.generation.is_some() {
+        let start = fixture
+            .inherited
+            .or_else(|| fixture.fork.and_then(|fork| fork.base))
+            .map_or(0, |base| base.end_ordinal_exclusive);
         ensure!(
             line.ordinal.is_some_and(|ordinal| ordinal > start),
             "Expected a local Codex branch record"

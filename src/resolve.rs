@@ -234,7 +234,9 @@ fn inherited(earlier: &Origin, later: &Origin, context: &Endings) -> bool {
     let Ok(id) = uuid::Uuid::try_parse(&earlier.conversation_id) else {
         return false;
     };
-    while base.thread_id != id {
+    // An edited thread keeps its logical conversation ID. A fork's cut
+    // names the exact physical file, whose byte offsets are independent.
+    while base.thread_id != first.generation.unwrap_or(id) {
         // Intermediate branches may contain no decision on this subject.
         // Inherited positions strictly decrease, so cycles cannot create order.
         let Some(prior) = context.branches.get(&base.thread_id) else {

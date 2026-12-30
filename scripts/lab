@@ -280,7 +280,11 @@ def launch_mcp(args, database):
                        ('intake_sessions','hook_mode'),
                        ('intake_slots','conflict_since'), ('origins','forgotten_at'),
                        ('claim_history','endings'), ('intake_slots','prompt_key'),
-                       ('intake_slots','native_position'))) = 8
+                       ('intake_slots','native_position'),
+                       ('intake_sessions','native_generation'),
+                       ('intake_sessions','inherited_digest'), ('intake_sessions','pending_edit'),
+                       ('intake_sessions','routing_hold'),
+                       ('intake_slots','reverted_at'), ('intake_slots','replaced_by'))) = 14
             FROM gm.schema_version
         """, database).strip() == b"t"
     except subprocess.CalledProcessError:

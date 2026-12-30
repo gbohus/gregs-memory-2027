@@ -127,6 +127,8 @@ impl Session<'_> {
                 position: ordinal.map(|ordinal| crate::model::NativePosition {
                     ordinal,
                     end_byte_offset: cursor.offset as u64,
+                    generation: cursor.generation,
+                    inherited: cursor.inherited,
                     fork: cursor.fork,
                 }),
                 sent: sent_at,

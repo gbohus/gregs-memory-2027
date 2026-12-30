@@ -605,7 +605,8 @@ pub(crate) async fn snapshot(
         (SELECT count(*) FROM gm.origins o JOIN gm.sources s USING(project,source_id)
          WHERE o.project=$1 AND o.forgotten_at IS NOT NULL AND o.revoked_at IS NULL
               AND ($2::date IS NULL OR s.learned_on <= $2) AND s.state='failed')
-        FROM gm.intake_sessions i LEFT JOIN gm.intake_slots k USING(session_id)
+        FROM gm.intake_sessions i LEFT JOIN gm.intake_slots k
+          ON k.session_id=i.session_id AND (k.reverted_at IS NULL OR k.reverted_at::date > $2)
         WHERE i.project=$1", &[&project,&lens.known_by]).await?;
     let awaiting_transcript = coverage.try_get::<_, bool>(0)?;
     let excluded = coverage.try_get::<_, bool>(1)?;

@@ -11,7 +11,7 @@ from uuid import UUID
 
 from codex_fixture import generate, generate_origins, resume
 from rehearse import LAB, PROJECT, gm, invoke, record, require
-from steer_fixture import generate_fork, generate_steered
+from steer_fixture import generate_fork, generate_reverted, generate_steered
 
 PROMPT = "I chose WillowDB as the database."
 REPLY = "I recommend Cedar."
@@ -36,13 +36,15 @@ def follower(db):
                 child.kill()
 
 
-def wait_for_scan(child, db, paths, count):
+def wait_for_scan(child, db, paths, count, *, partial=False):
     # A reader can see the same old answer even if the second process never
     # scanned the file. Require the cursor to reach the new end of file.
     if not isinstance(paths, list):
         paths = [paths]
-    ends = {f"fiction-exec-{p.stem[-36:]}": p.stat().st_size for p in paths}
-    require(len(ends) == len(paths), "Expected a distinct session for each transcript.")
+    # A reverted rollout has a second UUID after an underscore. The first
+    # UUID still identifies the conversation whose checkpoint must advance.
+    files = {f"fiction-exec-{p.stem.partition('_')[0][-36:]}": p for p in paths}
+    require(len(files) == len(paths), "Expected a distinct session for each transcript.")
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         require(child.poll() is None, "Fixture reader exited.")
@@ -53,7 +55,8 @@ def wait_for_scan(child, db, paths, count):
                 (SELECT count(*) FROM gm.requests))
             FROM gm.intake_sessions
         """, db, timeout=5)
-        if json.loads(progress) == [ends, False, count, count, count]:
+        ends = {key: path.stat().st_size for key, path in files.items()}
+        if json.loads(progress) == [ends, partial, count, count, count]:
             return
         time.sleep(0.1)
     raise TimeoutError("Incomplete scan.")
@@ -125,13 +128,14 @@ def check_handoff(snapshot, path, expected, choice, project):
     return evidence
 
 
-def check_change(db, query, earlier, later):
+def check_change(db, query, earlier, later, *, reason="change"):
     original, = mcp(db, "trace_memory", query=query)["matches"]
     edge, = original["superseded_by"]
-    require(edge["key"] == "database" and edge["reason"] == "change"
+    require(edge["key"] == "database" and edge["reason"] == reason
             and edge["from"] == {"source_id": earlier["source_id"], "revision": 1}
             and edge["to"] == {"source_id": later["source_id"], "revision": 1},
             "The old database choice did not point to its replacement.")
+    return edge
 
 
 def run(db, folder):
@@ -180,6 +184,69 @@ def forked(db, folder):
     check_change(db, "ElmDB", items[0], items[2])
     require(not any(a["key"] == "database" and a["status"] == "confirmed" for a in older["answers"]),
             "Forgetting the newest fork revived a superseded database.")
+
+
+def reverted(db, folder):
+    first = "I chose ThornDB as the database."
+    replacement = "I chose RoseDB as the database."
+    prior = []
+
+    def admit(path):
+        with follower(db) as child:
+            wait_for_scan(child, db, path, 2)
+            prior.extend(read_handoff(db, path, (first, ACK), "ThornDB"))
+
+    def active(path):
+        with follower(db) as child:
+            wait_for_scan(child, db, path, 4)
+            result = mcp(db, "recall")
+        require("ThornDB" not in json.dumps(result), "Reverted dialogue leaked into recall.")
+        snapshot, = result["projects"]
+        return check_handoff(snapshot, path, (replacement, ACK), "RoseDB", "Atlas")
+
+    path = generate_reverted(folder, first, replacement, ACK, admit)
+    # The index now points at the edit. With that file unavailable the
+    # intact original is the only candidate and must never win by default.
+    hidden = path.rename(folder / "held-rollout")
+    try:
+        with follower(db) as child:
+            old, = (folder / "codex/sessions").glob("*/*/*/rollout-*.jsonl")
+            wait_for_scan(child, db, old, 2, partial=True)
+            gap = mcp(db, "recall", project=PROJECT)
+            require(gap["awaiting_transcript"] and not gap["answers"] and not gap["summary"],
+                    "An unavailable edit made the earlier decision current.")
+    finally:
+        hidden.rename(path)
+    current = active(path)
+    restore = subprocess.run(
+        [LAB["GM"], "restore", "--project", PROJECT, "--source-id", prior[0]["source_id"]],
+        env=LAB["environment"](db), stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    require(restore.returncode == 1 and b"unavailable" in restore.stderr
+            and read_handoff(db, path, (replacement, ACK), "RoseDB") == current,
+            "Ordinary restore could undo an explicit conversation edit.")
+
+    # With two files for one conversation, the reader must not guess which
+    # is current. Only the disposable profile's index moves, with Codex closed.
+    index, = (folder / "codex").glob("state_*.sqlite")
+    held = index.rename(folder / "held-index")
+    try:
+        with follower(db) as child:
+            wait_for_scan(child, db, path, 4, partial=True)
+            gap = mcp(db, "recall", project=PROJECT)
+            require(gap["awaiting_transcript"] and not gap["answers"] and not gap["summary"]
+                    and "ThornDB" not in json.dumps(gap),
+                    "A missing index let the reader act on an uncertain choice.")
+    finally:
+        held.rename(index)
+    require(active(path) == current, "Restoring the index changed the active turn.")
+    edge = check_change(db, "ThornDB", prior[0], current[0], reason="revision")
+    rose, = mcp(db, "trace_memory", query="RoseDB")["matches"]
+    require(rose["supersedes"] == [edge], "Replacement history disagreed on the edited decision.")
+    for item in prior:
+        old, = mcp(db, "trace_memory", project=PROJECT, source_id=item["source_id"])["matches"]
+        require(old["dormant"] and old["reverted"] and old["text"] == item["text"]
+                and old["origin"] == item["origin"],
+                "Reverting lost or revived an earlier original.")
 
 
 def origins(db, folder):
@@ -313,6 +380,7 @@ if __name__ == "__main__":
         exercise(interrupted)
         exercise(filtered_followup)
         exercise(forked)
+        exercise(reverted)
         exercise(origins)
     except (Exception, KeyboardInterrupt) as error:
         raise SystemExit(f"Codex rehearsal failed ({type(error).__name__}).") from None
@@ -322,5 +390,6 @@ if __name__ == "__main__":
     print("Interrupting an answer preserved the original decision and its citation.")
     print("A filtered follow-up left the restored original intact without a decision or reply.")
     print("Two forks kept six originals. Forgetting BayDB revived neither ElmDB nor MapleDB.")
+    print("A revert preserved ThornDB as history and recovered RoseDB after an index outage.")
     print("One profile kept Atlas, Lantern and a personal conversation distinct across a restart.")
     print("Temporary Codex profiles and databases were removed.")

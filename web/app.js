@@ -20,6 +20,7 @@ const title = value => value.replace(/^default\.language\./, "Default language f
   .replace(/[_.-]/g, " ").replace(/^./, x => x.toUpperCase());
 const stamp = source => source.source_id + " · v" + source.revision;
 const filtered = () => Boolean(asOf.value || knownBy.value);
+const canRestore = item => item.dormant && !item.reverted;
 
 let snapshot, selectedKey, activeSource, poll, retryCapture;
 let generation = 0;
@@ -171,7 +172,8 @@ function traceRow(item, offerRevisions) {
   const heading = element("div", "meta");
   heading.append(element("strong", "", item.project), reference(item),
     element("span", "", item.speaker + " · " + title(item.role) + " · " + formatDate(item.said_on)));
-  if (item.dormant) heading.append(element("strong", "state", "Dormant · history only"));
+  if (item.reverted) heading.append(element("strong", "state", "Edited out · history only"));
+  else if (item.dormant) heading.append(element("strong", "state", "Dormant · history only"));
   row.append(heading, element("p", "utterance", item.text));
   if (item.origin) row.append(sourcePath(item.origin), sourceDetails(item));
   for (const [links, direction, label] of [
@@ -197,11 +199,11 @@ function traceRow(item, offerRevisions) {
       searchHistory({ project: item.project, source_id: item.source_id })));
   }
   if (!project.value) {
-    controls.append(historyButton(item.dormant ? "Inspect to restore" : "Inspect project", item, async () => {
+    controls.append(historyButton(canRestore(item) ? "Inspect to restore" : "Inspect project", item, async () => {
       await inspect(item.project);
       if (snapshot?.project === item.project) await traceSource(item.project, item);
     }));
-  } else if (item.dormant) {
+  } else if (canRestore(item)) {
     controls.append(historyButton("Restore", item, () => setDormant(item, false)),
       element("span", "meta", (item.project.startsWith("sim-") ? "Restore both sides of this turn." : "Restore this source.") +
         " Later decisions still apply."));
@@ -263,7 +265,7 @@ async function searchHistory(request, cursors = []) {
 
 async function setDormant(item, dormant) {
   if (writing || !project.value || project.value !== item.project || snapshot?.project !== item.project) return;
-  if (dormant ? filtered() || !snapshot.evidence.some(source => stamp(source) === stamp(item)) : !item.dormant) return;
+  if (dormant ? filtered() || !snapshot.evidence.some(source => stamp(source) === stamp(item)) : !canRestore(item)) return;
   writing = true;
   byId("workspace").inert = trace.inert = byId("new-scenario").disabled = true;
   clearTimeout(poll);

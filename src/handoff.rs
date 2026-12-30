@@ -136,9 +136,8 @@ async fn full_coverage(tx: &Transaction<'_>, s: &Snapshot) -> Result<bool> {
 // reply cannot replace a lead's choice. Count within this snapshot so late
 // deliveries, restarts and fictional clocks cannot move the boundary.
 async fn excluded_prompts(tx: &Transaction<'_>, s: &Snapshot) -> Result<i64> {
-    if !s.excluded {
-        return Ok(0);
-    }
+    // An edit can remove the last visible exclusion. Keep the cumulative
+    // count so the next omission cannot reuse an earlier plan's baseline.
     Ok(tx
         .query_one(
             "SELECT count(*) FROM gm.intake_sessions i JOIN gm.intake_slots k USING(session_id)

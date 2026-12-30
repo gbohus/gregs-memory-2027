@@ -1,7 +1,7 @@
 //! Directed replacements between concrete claims. Original rows, extraction
 //! versions and earlier interpretations survive a change in the timeline.
 use crate::{
-    model::{ClaimLink, Evidence, Kind, Lens, LinkReason, Origin, SourceRef, Status},
+    model::{Author, ClaimLink, Evidence, Kind, Lens, LinkReason, Origin, Role, SourceRef, Status},
     resolve::{Endings, Limit, supersessions_with},
     store::{EXTRACTOR, LabError, Store, read_source, snapshot, valid_id, visible_origin},
 };
@@ -17,11 +17,37 @@ fn source(e: &Evidence) -> SourceRef {
     }
 }
 
-// The next revision replaces a particular claim only when both versions
-// actually contain it. Other keys in a multi-claim message remain independent.
+fn native_author(e: &Evidence) -> Option<Author<'_>> {
+    let m = &e.message;
+    let author = e.origin.author(&m.project, &m.source_id, &m.speaker)?;
+    (m.role == Role::Lead && matches!(author, Author::Native { .. })).then_some(author)
+}
+
+fn explicit_choice(e: &Evidence, key: &str) -> bool {
+    let mut claims = e.claims.iter().filter(|c| c.key == key);
+    claims
+        .next()
+        .is_some_and(|c| matches!(c.kind, Kind::Decision | Kind::Change | Kind::Resolution))
+        && claims.next().is_none()
+}
+
+// A native prompt edit creates a distinct source. A verified cut tells us
+// which two prompts to compare, never that a suggestion became a decision.
 fn revision_links(before: &Evidence, after: &Evidence, links: &mut Vec<ClaimLink>) {
+    let edit = before.message.source_id != after.message.source_id;
+    if edit
+        && (before.origin.conversation_id != after.origin.conversation_id
+            || native_author(before).is_none_or(|a| Some(a) != native_author(after)))
+    {
+        return;
+    }
     for claim in &after.claims {
-        if before.claims.iter().any(|old| old.key == claim.key) {
+        let replaced = if edit {
+            explicit_choice(before, &claim.key) && explicit_choice(after, &claim.key)
+        } else {
+            before.claims.iter().any(|old| old.key == claim.key)
+        };
+        if replaced {
             links.push(ClaimLink {
                 key: claim.key.clone(),
                 from: source(before),
@@ -107,16 +133,22 @@ pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
         return Ok(());
     }
     let rows = tx.query(
-        "SELECT s.*,o.speaker,o.role,l.location,slot.native_position FROM gm.sources s
+        "SELECT s.*,o.speaker,o.role,l.location,slot.native_position,
+                slot.reverted_at IS NOT NULL AS reverted, replacement.source_id AS replaced_by
+         FROM gm.sources s
          JOIN gm.origins o USING(project,source_id)
          JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
          LEFT JOIN (gm.intake_slots slot JOIN gm.intake_sessions i USING(session_id))
            ON i.project=s.project AND slot.source_id=s.source_id
            AND slot.session_id IN (l.location->>'conversation_id', 'fiction-exec-'||(l.location->>'conversation_id'))
+         LEFT JOIN gm.intake_slots replacement ON replacement.session_id=slot.session_id
+           AND replacement.source_id=slot.replaced_by AND slot.part='prompt' AND replacement.part='prompt'
+           AND slot.prompt_key='' AND replacement.prompt_key=''
          WHERE s.project=$1 AND o.revoked_at IS NULL AND s.state='ready' AND s.extractor_version=$2
          ORDER BY s.source_id,s.revision", &[&project,&EXTRACTOR]).await?;
     let mut latest: Vec<Evidence> = Vec::new();
     let mut links = Vec::new();
+    let mut reverted = BTreeMap::new();
     for r in rows {
         let current = Evidence {
             message: read_source(&r)?,
@@ -124,6 +156,12 @@ pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
             references: vec![],
             claims: r.try_get::<_, Json<_>>("claims")?.0,
         };
+        if r.try_get::<_, bool>("reverted")? {
+            reverted.insert(
+                current.message.source_id.clone(),
+                r.try_get::<_, Option<String>>("replaced_by")?,
+            );
+        }
         if let Some(prior) = latest.last_mut()
             && prior.message.source_id == current.message.source_id
         {
@@ -138,7 +176,24 @@ pub(crate) async fn refresh(tx: &Transaction<'_>, project: &str) -> Result<()> {
     } else {
         Endings::default()
     };
-    links.extend(supersessions_with(&latest, &context));
+    // Keep earlier transitions into an edited-out choice. Its only new
+    // successor can be the exact replacement, never a later unrelated turn.
+    links.extend(
+        supersessions_with(&latest, &context)
+            .into_iter()
+            .filter(|link| !reverted.contains_key(&link.from.source_id)),
+    );
+    if !reverted.is_empty() {
+        let by_id: BTreeMap<_, _> = latest
+            .iter()
+            .map(|e| (e.message.source_id.as_str(), e))
+            .collect();
+        for (id, replacement) in &reverted {
+            if let Some(next) = replacement.as_deref().and_then(|to| by_id.get(to)) {
+                revision_links(by_id[id.as_str()], next, &mut links);
+            }
+        }
+    }
     let mut wanted: BTreeSet<_> = links.into_iter().collect();
     // Keep hidden endpoint relationships internal. Losing access to a newer
     // choice must never silently reinstate its predecessor.
@@ -212,9 +267,11 @@ async fn branch_context(
     let mut context = Endings::default();
     for row in db
         .query(
-            "SELECT DISTINCT i.session_id, k.native_position #> '{fork,base}'
+            "SELECT DISTINCT COALESCE('fiction-exec-'||(k.native_position->>'generation'),i.session_id),
+            COALESCE(k.native_position->'inherited', k.native_position #> '{fork,base}')
          FROM gm.intake_sessions i JOIN gm.intake_slots k USING(session_id)
-         WHERE i.project=$1 AND k.native_position #>> '{fork,base,thread_id}' IS NOT NULL
+         WHERE i.project=$1 AND (k.native_position #>> '{fork,base,thread_id}' IS NOT NULL
+                                  OR k.native_position #>> '{inherited,thread_id}' IS NOT NULL)
            AND ($2::date IS NULL OR k.observed_at::date <= $2)",
             &[&project, &known_by],
         )
@@ -386,7 +443,9 @@ impl Store {
         // directly, through another version, or as an edge endpoint.
         let rows=tx.query(
             "WITH permitted AS NOT MATERIALIZED (
-             SELECT s.*,o.speaker,o.role,o.forgotten_at IS NOT NULL AS dormant,l.location
+             SELECT s.*,o.speaker,o.role,o.forgotten_at IS NOT NULL AS dormant,l.location,
+                EXISTS (SELECT FROM gm.intake_slots k JOIN gm.intake_sessions i USING(session_id)
+                     WHERE i.project=s.project AND k.source_id=s.source_id AND k.reverted_at IS NOT NULL) AS reverted
              FROM gm.sources s JOIN gm.origins o USING(project,source_id)
              JOIN gm.locations l ON (l.project,l.source_id)=(s.project,s.source_id) AND l.revision IS NULL
              WHERE o.revoked_at IS NULL AND ($1::text IS NULL OR s.project=$1)
@@ -469,6 +528,9 @@ impl Store {
             let mut item = serde_json::to_value(message)?;
             item["origin"] = row.try_get::<_, Json<Value>>("location")?.0;
             item["dormant"] = json!(row.try_get::<_, bool>("dormant")?);
+            if row.try_get::<_, bool>("reverted")? {
+                item["reverted"] = json!(true);
+            }
             item["superseded_by"] = json!(outgoing);
             item["supersedes"] = json!(incoming);
             item["current"] = json!(current);
@@ -505,7 +567,7 @@ impl Store {
         }
         tx.commit().await?;
         let mut page = json!({"matches":matches,"more":more,
-            "guidance":"History is context. Use current answers for decisions and recheck before acting. A dormant source stays dormant until explicitly restored."});
+            "guidance":"History is context. Use current answers for decisions and recheck before acting. Edited-out turns marked reverted are history only. Other dormant sources stay dormant until explicitly restored."});
         if more {
             page["next_cursor"] = json!(last);
         }

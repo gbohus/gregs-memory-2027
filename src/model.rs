@@ -68,6 +68,10 @@ pub struct Origin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NativePosition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<HistoryBase>,
     pub ordinal: u64,
     pub end_byte_offset: u64,
     pub fork: Option<Fork>,

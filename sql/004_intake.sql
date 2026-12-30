@@ -18,6 +18,14 @@ CREATE INDEX IF NOT EXISTS intake_project ON gm.intake_sessions(project);
 ALTER TABLE gm.intake_sessions ADD COLUMN IF NOT EXISTS hook_mode text
     CHECK (hook_mode IN ('hook','signal'));
 
+-- A native edit redirects the same conversation to a new physical file.
+-- Keep its private checkpoint separate from message and conversation IDs.
+ALTER TABLE gm.intake_sessions
+    ADD COLUMN IF NOT EXISTS native_generation text,
+    ADD COLUMN IF NOT EXISTS inherited_digest bytea,
+    ADD COLUMN IF NOT EXISTS pending_edit text,
+    ADD COLUMN IF NOT EXISTS routing_hold boolean NOT NULL DEFAULT false;
+
 -- A turn starts with one prompt and has at most one final reply. A verified
 -- follow-up may share the turn. Exclusions have no text and survive retries.
 CREATE TABLE IF NOT EXISTS gm.intake_slots (
@@ -43,6 +51,14 @@ CREATE TABLE IF NOT EXISTS gm.intake_slots (
 -- from the origin displayed to a reader. Older messages have no known cut.
 ALTER TABLE gm.intake_slots ADD COLUMN IF NOT EXISTS native_position jsonb
     CHECK (jsonb_typeof(native_position)='object');
+
+-- A superseded transcript is history. Point to an actual replacement
+-- prompt only when the reader can establish the exact edit boundary.
+ALTER TABLE gm.intake_slots
+    ADD COLUMN IF NOT EXISTS reverted_at timestamptz,
+    ADD COLUMN IF NOT EXISTS replaced_by text REFERENCES gm.intake_slots(source_id)
+        CHECK (replaced_by IS NULL OR
+            (part='prompt' AND reverted_at IS NOT NULL AND source_id <> replaced_by));
 
 -- Keep the original slot (also used by signals without a message ID) and
 -- all of its receipts. Only additional, individually identified prompts

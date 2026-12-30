@@ -40,12 +40,18 @@ pub(crate) async fn set_forgotten(
         .await?;
     let mut ids = vec![source.to_owned()];
     if let Some(ref row) = turn {
+        // Re-read after taking the session lock. A concurrent edit could
+        // have discarded this turn while restore was waiting on that lock.
         ids = tx
             .query(
                 "SELECT source_id FROM gm.intake_slots
              WHERE session_id=$1 AND turn_id=$2 AND state IN ('stored','forgotten')
-             ORDER BY source_id FOR UPDATE",
-                &[&row.try_get::<_, &str>(0)?, &row.try_get::<_, &str>(1)?],
+             AND ($3 OR reverted_at IS NULL) ORDER BY source_id FOR UPDATE",
+                &[
+                    &row.try_get::<_, &str>(0)?,
+                    &row.try_get::<_, &str>(1)?,
+                    &dormant,
+                ],
             )
             .await?
             .into_iter()
