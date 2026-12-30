@@ -335,6 +335,10 @@ async fn main() -> Result<()> {
                     !allow_write || !id.starts_with("sim-"),
                     "Projects starting with sim- reserve writes for transcript intake. Omit --allow-write to connect read-only."
                 );
+                ensure!(
+                    !allow_write || !store::projectless_group(id),
+                    "Conversation groups can only be bound for reading. To save a projectless reply, omit --project and pass null as the write_memory project."
+                );
             }
             return mcp::serve(db, project, allow_write).await;
         }

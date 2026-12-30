@@ -53,6 +53,17 @@ pub struct Receipt {
     pub revision: i32,
 }
 
+/// Internal reading groups for MCP conversations that have no project.
+/// The digest is generated from the verified conversation address.
+pub fn projectless_group(id: &str) -> bool {
+    id.strip_prefix("mcp-chat-").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
+}
+
 pub fn valid_id(id: &str) -> Result<()> {
     if !(1..=96).contains(&id.len())
         || !id
@@ -268,6 +279,40 @@ impl Store {
         if inputs.iter().any(|c| c.message.project.starts_with("sim-")) {
             return Err(LabError::Invalid("Use the fictional intake for this project.").into());
         }
+        if inputs.iter().any(|c| projectless_group(&c.message.project)) {
+            return Err(LabError::Invalid(
+                "This conversation group is reserved for MCP replies without a project.",
+            )
+            .into());
+        }
+        self.persist(inputs, quote).await
+    }
+
+    // Only the unbound MCP writer can address an unassigned conversation.
+    // A reader can use its group like any other, never as a writable project.
+    pub(crate) async fn capture_personal_reply(&self, input: Capture) -> Result<Receipt> {
+        let message = &input.message;
+        if message.role != Role::Agent
+            || message.speaker != "Assistant"
+            || message.revision != 1
+            || !input.origin.as_ref().is_some_and(|origin| {
+                origin.workspace_id == "fictional-mcp"
+                    && origin.actor_id.as_deref() == Some("assistant")
+                    && origin.project_id.is_none()
+                    && origin.project.is_none()
+                    && message.project == crate::mcp::personal_scope(&origin.conversation_id)
+            })
+        {
+            return Err(LabError::Invalid("Invalid conversation reply.").into());
+        }
+        Ok(self.persist(&[input], None).await?.remove(0))
+    }
+
+    async fn persist(
+        &self,
+        inputs: &[Capture],
+        quote: Option<(&str, &Origin, NaiveDate)>,
+    ) -> Result<Vec<Receipt>> {
         let mut db = self.client().await?;
         let tx = db.transaction().await?;
         let mut receipts = Vec::with_capacity(inputs.len());

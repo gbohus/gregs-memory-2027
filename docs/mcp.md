@@ -38,6 +38,8 @@ On a connection without a fixed project, call `write_memory` with all five argum
 }
 ```
 
+For a conversation without a project, use an unbound writer and set `"project": null` in the example. Keep that field on every delivery, including retries. Omitting it is an error. The receipt includes a stable `project` group ID for that conversation. Use this ID for `recall` or a read-only connection. Never send it as the project on a write. Two conversations with the same message ID stay separate. The original source keeps both `origin.project` and `origin.project_id` null.
+
 Use known IDs of 1 to 96 ASCII letters, digits, dots, hyphens or underscores. Give the original message date in `YYYY-MM-DD` form. This exercise assumes memory learned the reply on that same fictional day. Use transcript intake to rehearse late delivery. Send only the complete final reply, up to 8,000 UTF-8 bytes. Never write as part of a lookup.
 
 The server screens the IDs and reply before storage and rejects the whole message if screening fails. Keep user prompts, credentials, internal instructions, private reasoning, tool logs and attachments out of this tool. Screening can miss sensitive text.

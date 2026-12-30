@@ -315,6 +315,82 @@ fn mcp_retry_preserves_one_assistant_reply_without_creating_a_user_decision() ->
 
 #[test]
 #[ignore = "requires scripts/lab test"]
+fn projectless_mcp_replies_keep_conversation_groups_separate() -> Result<()> {
+    let mut writer = Gm::start(&["mcp", "--allow-write"])?.initialize()?;
+    let reply = json!({
+        "project":null, "conversation_id":"fiction-personal-a", "message_id":"answer-1",
+        "said_on":"2027-01-04", "final_reply":"I chose BirchDB as the database."
+    });
+    let first = writer.call(2, "write_memory", reply.clone())?;
+    let group = first["project"].as_str().context("missing read scope")?;
+    assert_eq!(first["status"], "accepted");
+    let retry = writer.call(3, "write_memory", reply.clone())?;
+    assert_eq!(retry["status"], "replayed");
+    assert_eq!(retry["project"], group);
+    assert_eq!(retry["source_id"], first["source_id"]);
+    let mut other = reply.clone();
+    other["conversation_id"] = json!("fiction-personal-b");
+    let second = writer.call(4, "write_memory", other.clone())?;
+    assert_ne!(second["project"], group);
+    other["message_id"] = json!("answer-2");
+    assert_eq!(
+        writer.call(5, "write_memory", other)?["project"],
+        second["project"]
+    );
+
+    // Missing scope must not default to personal. Nor can a writer give a
+    // group a native project, change attribution, or overwrite a delivery.
+    let mut missing = reply.clone();
+    missing.as_object_mut().unwrap().remove("project");
+    let mut forged = missing.clone();
+    forged["project"] = json!(group);
+    forged["message_id"] = json!("answer-3");
+    let mut impersonated = reply.clone();
+    impersonated["actor_id"] = json!("riley");
+    impersonated["message_id"] = json!("answer-4");
+    let mut changed = reply.clone();
+    changed["final_reply"] = json!("I chose PineDB as the database.");
+    for (id, args) in [(6, missing), (7, forged), (8, impersonated), (9, changed)] {
+        let rejected = writer.request(
+            id,
+            "tools/call",
+            json!({"name":"write_memory","arguments":args}),
+        )?;
+        assert_eq!(rejected["result"]["isError"], true, "write {id}");
+    }
+    writer.close()?;
+
+    // A named project sharing only the prefix still accepts a bound writer,
+    // but a bound writer cannot use null to escape into a separate group.
+    let mut bound =
+        Gm::start(&["mcp", "--allow-write", "--project", "mcp-chat-team"])?.initialize()?;
+    let rejected = bound.request(
+        2,
+        "tools/call",
+        json!({"name":"write_memory","arguments":reply}),
+    )?;
+    assert_eq!(rejected["result"]["isError"], true);
+    bound.close()?;
+    cli(&["worker", "--drain"])?;
+    let mut reader = Gm::mcp(Some(group))?;
+    let snapshot = reader.recall(2, json!({}))?;
+    assert_eq!(snapshot["evidence"].as_array().unwrap().len(), 1);
+    let original = &snapshot["evidence"][0];
+    assert_eq!(original["role"], "agent");
+    assert_eq!(original["speaker"], "Assistant");
+    let origin = &original["origin"];
+    assert_eq!(origin.get("project"), Some(&Value::Null));
+    assert_eq!(origin.get("project_id"), Some(&Value::Null));
+    assert_eq!(origin["conversation_id"], reply["conversation_id"]);
+    assert_eq!(origin["message_id"], reply["message_id"]);
+    assert_eq!(origin["actor_id"], "assistant");
+    assert_eq!(snapshot["answers"][0]["status"], "suggested");
+    reader.close()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/lab test"]
 fn same_mcp_session_honors_the_bound_project_and_rechecks_revocation() -> Result<()> {
     let project = "lantern-a0101122";
     let control = "lantern-a0101123";

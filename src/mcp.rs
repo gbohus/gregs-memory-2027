@@ -11,6 +11,7 @@ use lookup::{Selection, View};
 use serde_json::{Map, Value, json};
 use tokio::io::{self, AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Duration, Instant, sleep_until, timeout};
+pub(crate) use write::personal_scope;
 
 const REQUEST_LIMIT: usize = 64 * 1024;
 const SNAPSHOT_LIMIT: usize = 128 * 1024;
@@ -424,6 +425,9 @@ async fn handle(
             let mut guidance = instructions(bound.is_some());
             if writer.is_some() {
                 guidance.push_str(write::GUIDANCE);
+                if bound.is_none() {
+                    guidance.push_str(" Supply project on every write. For a conversation without a project, use null on every delivery and keep the returned group ID for reading only.");
+                }
             }
             json!({
                 "protocolVersion":version, "capabilities":{"tools":{"listChanged":false}},

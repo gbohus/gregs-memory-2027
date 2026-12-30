@@ -329,6 +329,9 @@ def main(*, mcp_database=LAB):
             require(not (args.allow_write and args.project.startswith("sim-")),
                     "Projects starting with sim- reserve writes for transcript intake. "
                     "Omit --allow-write to connect read-only.")
+            require(not (args.allow_write and re.fullmatch(r"mcp-chat-[0-9a-f]{64}", args.project)),
+                    "A conversation without a project has a read-only group. "
+                    "Use an unbound writer with project set to null.")
             invocation.append("--project=" + args.project)
         if args.action == "mcp-config":
             print("[mcp_servers.gregs_memory_2027_lab]")
