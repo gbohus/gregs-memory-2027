@@ -118,6 +118,16 @@ The seventh exercise creates four independent Codex sessions in one temporary pr
 
 The rehearsal assigns four known fictional locations in advance. Project IDs and display names are independent. Unknown locations are rejected. This proves that verified origins survive processing and replay. Everyday desktop project identification, unrestricted language and real-world screening remain unverified.
 
+### What a reader sees before the next scan
+
+The lab watcher saves a fingerprint of the file metadata alongside the last processed position. A reader checks previously watched conversations in the private test folder. If the file changed, disappeared or cannot be verified, the reader withholds current answers and summaries for that group and keeps permitted history available. The watcher still has to check the transcript before the new answer can appear. The viewer retries briefly and stops after six attempts. Refresh to try again.
+
+A change to the shared Codex index alone can come from another conversation. The reader checks which version is active for this particular thread. It never opens a transcript to answer a read. A historical `known_by` cutoff before the current UTC day uses the recorded history.
+
+We held one conversation’s PostgreSQL row while an isolated Codex CLI wrote a change from WillowDB to AspenDB. Before this check, MCP still offered schema work based on WillowDB. With the check, the CLI finished while the lock was held. Recall and history withheld the old conclusion and schema work waited. A Rust build in another project stayed ready. After release, AspenDB had the new citation and the earlier choice pointed to it. The trial used a fixed reply over loopback and executed no build or schema changes.
+
+The check costs a local metadata scan on reads of watched groups and may briefly hold a group for an unrelated edit in the same conversation. It cannot see a brand new conversation that has never been scanned or prevent an edit after the check. Ordinary desktop profiles stay disconnected.
+
 ## Inspect simulated capture
 
 Greg approved retaining screened user prompts and final assistant replies. Credentials, instructions from the application, private reasoning, tool logs, attachments and anything that cannot be screened reliably stay out. Keep live capture off during testing.

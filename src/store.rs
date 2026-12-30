@@ -680,7 +680,8 @@ async fn snapshots(
                                 AND o.revoked_at IS NULL AND o.forgotten_at IS NULL)
            ),false) AS awaiting,
            COALESCE(bool_or(i.paused OR (k.state IN ('paused','filtered','missing')
-                AND ($2::date IS NULL OR k.observed_at::date <= $2))),false) AS excluded
+                AND ($2::date IS NULL OR k.observed_at::date <= $2))),false) AS excluded,
+           COALESCE(bool_or(i.watched_version IS NOT NULL AND NOT i.paused),false) AS watched
            FROM gm.intake_sessions i LEFT JOIN gm.intake_slots k
              ON k.session_id=i.session_id AND (k.reverted_at IS NULL OR k.reverted_at::date > $2)
            WHERE i.project=p.project
@@ -732,11 +733,31 @@ async fn snapshots(
             .context("Unexpected evidence group")?
             .push(row);
     }
+    // Historical knowledge predates a file change observed on this read.
+    let changed = if lens
+        .known_by
+        .is_none_or(|day| day >= chrono::Utc::now().date_naive())
+        && coverage.iter().any(|row| row.get::<_, bool>("watched"))
+    {
+        crate::intake::changed_groups(db, projects).await?
+    } else {
+        HashSet::new()
+    };
     let mut result = Vec::with_capacity(projects.len());
     for status in coverage {
         let project: &str = status.try_get("project")?;
         let messages = sources.remove(project).context("Missing evidence group")?;
-        result.push(project_snapshot(db, project, lens.clone(), &status, messages).await?);
+        result.push(
+            project_snapshot(
+                db,
+                project,
+                lens.clone(),
+                &status,
+                messages,
+                changed.contains(project),
+            )
+            .await?,
+        );
     }
     ensure!(sources.is_empty(), "Unmatched project evidence");
     Ok(result)
@@ -748,8 +769,10 @@ async fn project_snapshot(
     lens: Lens,
     coverage: &Row,
     rows: Vec<Row>,
+    changed: bool,
 ) -> Result<Snapshot> {
-    let awaiting_transcript = coverage.try_get::<_, bool>("awaiting")?;
+    let awaiting_transcript =
+        coverage.try_get::<_, bool>("awaiting")? || (changed && !rows.is_empty());
     let excluded = coverage.try_get::<_, bool>("excluded")?;
     let (mut pending, mut failed) = (0, 0);
     let mut evidence = Vec::new();

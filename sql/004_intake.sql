@@ -24,7 +24,9 @@ ALTER TABLE gm.intake_sessions
     ADD COLUMN IF NOT EXISTS native_generation text,
     ADD COLUMN IF NOT EXISTS inherited_digest bytea,
     ADD COLUMN IF NOT EXISTS pending_edit text,
-    ADD COLUMN IF NOT EXISTS routing_hold boolean NOT NULL DEFAULT false;
+    ADD COLUMN IF NOT EXISTS routing_hold boolean NOT NULL DEFAULT false,
+    -- Private metadata receipt for files enrolled by the lab watcher only.
+    ADD COLUMN IF NOT EXISTS watched_version bytea CHECK (octet_length(watched_version) IN (32,64));
 
 -- A turn starts with one prompt and has at most one final reply. A verified
 -- follow-up may share the turn. Exclusions have no text and survive retries.

@@ -208,6 +208,11 @@ def reverted(db, folder):
     # intact original is the only candidate and must never win by default.
     hidden = path.rename(folder / "held-rollout")
     try:
+        # No change to the old file, and no watcher to warn the reader.
+        # The index alone says this is no longer the active version.
+        gap = mcp(db, "recall", project=PROJECT)
+        require(gap["awaiting_transcript"] and not gap["answers"] and not gap["summary"],
+                "A reader trusted an obsolete file before the watcher restarted.")
         with follower(db) as child:
             old, = (folder / "codex/sessions").glob("*/*/*/rollout-*.jsonl")
             wait_for_scan(child, db, old, 2, partial=True)

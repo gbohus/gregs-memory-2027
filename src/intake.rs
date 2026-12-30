@@ -12,6 +12,7 @@ mod transcript;
 use crate::store::{Store, valid_id};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
+pub(crate) use follow::changed_groups;
 pub use follow::follow_fixtures;
 pub(crate) use privacy::permitted as permits_text;
 use serde::Serialize;
@@ -435,11 +436,14 @@ impl Session<'_> {
             action,
             Action::Sync(..) | Action::Follow(..) | Action::Resume(..) | Action::Pause
         ) {
+            // Bind the metadata we actually processed, never a later append.
+            let watched = file.as_ref().map(follow::Fixture::checkpoint).transpose()?;
             tx.execute(
                 "UPDATE gm.intake_sessions SET cursor_bytes=$2,prefix_digest=$3,
                 active_turn=$4,partial=$5,paused=$6,resume_after=$7,
                 partial_since=CASE WHEN $5 THEN COALESCE(partial_since,$8::date) END,
-                native_generation=$9,inherited_digest=$10,routing_hold=false,pending_edit=$11
+                native_generation=$9,inherited_digest=$10,routing_hold=false,pending_edit=$11,
+                watched_version=COALESCE($12,watched_version)
                 WHERE session_id=$1",
                 &[
                     &self.id,
@@ -453,6 +457,7 @@ impl Session<'_> {
                     &generation,
                     &state.edit.digest,
                     &state.edit.pending,
+                    &watched,
                 ],
             )
             .await?;

@@ -467,7 +467,7 @@ function drawAnswers(view, list, rows) {
     const detail = project.value ? "" : warnings.join(" · ") + ". ";
     const notice = view.answers.length ? "Provisional view. " : "Answers are paused. ";
     list.append(element("p", "notice", detail + notice + (view.awaiting_transcript
-      ? "A turn is incomplete or its deliveries disagree. Recheck the transcript."
+      ? "The transcript may have changed, be incomplete or contain conflicting deliveries. Refresh to recheck."
       : view.excluded && !failed && !pending ? "Some dialogue is outside the available history."
       : pending
       ? "Updates are processing in the background."
@@ -574,10 +574,25 @@ function showError(error) {
   byId("error").hidden = false;
 }
 
-async function recall() {
+// Catch a transcript change before the watcher queues work. A stalled file
+// or worker must not leave the tab polling forever. Refresh starts over.
+const retryDelays = [500, 500, 1000, 2000, 4000, 8000];
+const waiting = view => view.awaiting_transcript || view.pending > 0;
+
+async function recall(attempt = 0) {
   if (project.disabled || writing) return;
   clearTimeout(poll);
   const current = ++generation;
+  function retry() {
+    if (attempt < retryDelays.length) {
+      poll = setTimeout(() => recall(attempt + 1), retryDelays[attempt]);
+    }
+  }
+  // A changed snapshot replaces the rows and clears the history results.
+  // Check again after the request in case someone started inspecting them.
+  const busy = () => attempt > 0 && ((trace.open && traceStatus.textContent) || document.querySelector("dialog[open]") ||
+    messages.contains(document.activeElement) || answers.contains(document.activeElement));
+  if (busy()) return retry();
   const query = project.value ? { project: project.value } : {};
   if (asOf.value) query.as_of = asOf.value;
   if (knownBy.value) query.known_by = knownBy.value;
@@ -587,6 +602,7 @@ async function recall() {
   try {
     const result = await api("recall", query);
     if (current !== generation) return;
+    if (busy()) return retry();
     const matches = project.value ? result.project === project.value
       : result.scope === "all" && Array.isArray(result.projects);
     if (!matches) {
@@ -602,9 +618,10 @@ async function recall() {
       drawWorkspace();
     }
     byId("add-message").disabled = !project.value || project.value.startsWith("sim-");
-    if (project.value ? result.pending : result.projects.some(view => view.pending)) poll = setTimeout(recall, 500);
+    if (project.value ? waiting(result) : result.projects.some(waiting)) retry();
   } catch (error) {
     if (current !== generation) return;
+    if (busy()) return retry();
     if (activeSource) document.querySelector("dialog[open]")?.close();
     showError(error);
   } finally {

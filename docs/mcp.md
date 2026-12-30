@@ -50,6 +50,8 @@ An `accepted` receipt means PostgreSQL stored the original and queued it for pro
 
 Run `./scripts/lab gm worker --drain` to process the queue once or keep `./scripts/lab gm worker` running in another terminal. The worker extracts claims in the background. Check `pending` and `failed` in `recall` before relying on the result. After processing this example, look up the receipt’s source in `lantern-writer` and verify the speaker and the `suggested` status.
 
+For a previously watched conversation, a changed or unverifiable file can set `awaiting_transcript` before there is any queued work. Treat that group’s originals as history while the flag is set, even when `pending` is zero. Check again before using the affected decision. Continue independent work and mention the wait only when it matters to the request.
+
 ### What the local trials established
 
 On December 29, 2026, an isolated Codex client received a fictional reply with a project, stable IDs and a date. It called `write_memory` once and `recall` twice. PostgreSQL contained one original and one receipt. Both reads attributed the suggested LilacDB choice to the assistant. In a separate run a fresh reader was asked which database Westhaven had settled on and who made that call. It found the assistant’s UmberDB recommendation and reported that human approval was missing. These trials used temporary connections. Everyday desktop discovery and automatic saving remain unverified.

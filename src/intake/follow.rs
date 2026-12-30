@@ -52,7 +52,7 @@ fn private_tree(root: &Path) -> Result<()> {
 
 // Metadata avoids reading unchanged snapshots on every poll. Reconciliation
 // still checks the entire accepted prefix whenever the file changes.
-type Stamp = (u64, u64, u64, i64, i64);
+type Stamp = (u64, u64, u64, i64, i64, i64, i64);
 fn stamp(meta: &Metadata) -> Stamp {
     (
         meta.dev(),
@@ -60,6 +60,8 @@ fn stamp(meta: &Metadata) -> Stamp {
         meta.len(),
         meta.mtime(),
         meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
     )
 }
 
@@ -126,7 +128,7 @@ fn uuid(text: &str) -> Option<Uuid> {
     (!id.is_nil() && id.to_string() == text).then_some(id)
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 struct Candidate {
     path: PathBuf,
     stamp: Stamp,
@@ -140,6 +142,44 @@ struct Group {
 }
 
 impl Group {
+    // Hash the ordered filenames and metadata, never the transcript text.
+    // Keep the shared profile index separate since other sessions update it.
+    fn checkpoint(&self) -> Result<Vec<u8>> {
+        let mut bytes = Sha256::digest(serde_json::to_vec(&self.files)?).to_vec();
+        if let Some(index) = &self.index {
+            bytes.extend_from_slice(&Sha256::digest(serde_json::to_vec(index)?));
+        }
+        Ok(bytes)
+    }
+
+    fn matches(
+        &self,
+        root: &Path,
+        id: &str,
+        saved: &[u8],
+        generation: Option<&str>,
+    ) -> Result<bool> {
+        let observed = self.checkpoint()?;
+        if observed == saved {
+            return Ok(true);
+        }
+        if saved.len() != 64 || observed.len() != 64 || saved[..32] != observed[..32] {
+            return Ok(false);
+        }
+        // Only the shared index changed. Verify this thread's selection
+        // against the eligible files before letting it remain current.
+        let session = id
+            .strip_prefix("fiction-exec-")
+            .and_then(uuid)
+            .context("Missing fixture id")?;
+        Ok(self
+            .active(root, session)?
+            .generation
+            .map(|v| v.to_string())
+            .as_deref()
+            == generation)
+    }
+
     fn active(&self, root: &Path, session: Uuid) -> Result<&Candidate> {
         // Even a lone original can already be obsolete if Codex selected
         // an edit whose file has not yet arrived in the private directory.
@@ -191,6 +231,49 @@ fn list(path: &Path) -> Result<HashMap<String, Group>> {
     Ok(found)
 }
 
+// A caller can read while the watcher is stopped or waiting for a row lock.
+// Use the same private directory and selection rules as the watcher, without
+// opening any transcript or changing database state during a read.
+pub(crate) async fn changed_groups(
+    db: &impl tokio_postgres::GenericClient,
+    projects: &[&str],
+) -> Result<HashSet<String>> {
+    let rows = db
+        .query(
+            "SELECT project,session_id,native_generation,watched_version,
+                current_setting('unix_socket_directories'),current_database()::text
+         FROM gm.intake_sessions WHERE project=ANY($1::text[])
+           AND watched_version IS NOT NULL AND NOT paused",
+            &[&projects],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(HashSet::new());
+    }
+    spawn_blocking(move || -> Result<HashSet<String>> {
+        let root = folder(rows[0].try_get(4)?, rows[0].try_get(5)?).ok();
+        let found = root.as_ref().and_then(|dir| list(dir).ok());
+        let mut changed = HashSet::new();
+        for row in rows {
+            let id: &str = row.try_get(1)?;
+            let same = if let (Some(root), Some(group)) =
+                (&root, found.as_ref().and_then(|all| all.get(id)))
+            {
+                group
+                    .matches(root, id, row.try_get(3)?, row.try_get(2)?)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if !same {
+                changed.insert(row.try_get(0)?);
+            }
+        }
+        Ok(changed)
+    })
+    .await?
+}
+
 #[derive(Clone)]
 struct Selection {
     root: PathBuf,
@@ -226,6 +309,21 @@ fn check_version(meta: &Metadata, prior: Stamp) -> Result<Stamp> {
 }
 
 impl Fixture {
+    pub(super) fn checkpoint(&self) -> Result<Vec<u8>> {
+        if let Some(selection) = &self.selection {
+            return selection.group.checkpoint();
+        }
+        Group {
+            files: vec![Candidate {
+                path: self.path.clone(),
+                stamp: self.expected,
+                generation: None,
+            }],
+            index: None,
+        }
+        .checkpoint()
+    }
+
     // A late scan can be waiting on PostgreSQL while another version wins.
     // Compare the selected path again while holding the session lock.
     pub(super) async fn verify_selection(&self) -> Result<()> {

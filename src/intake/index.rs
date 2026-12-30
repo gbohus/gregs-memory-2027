@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 type FileStamp = (u64, u64, u64, i64, i64, i64, i64);
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize)]
 pub(super) struct IndexStamp {
     database: FileStamp,
     wal: Option<FileStamp>,

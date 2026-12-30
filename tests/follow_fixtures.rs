@@ -327,7 +327,28 @@ async fn a_fresh_follower_recovers_a_partial_change_once_and_keeps_personal_text
     let released = restarted.wait(&db, &private_scope, 4, false).await?;
     assert_eq!(released.answers[0].value.as_deref(), Some("MapleDB"));
 
-    drop((restarted, other, personal, second, first));
+    // A reader can arrive after a write but before the next poll, even if
+    // the watcher is offline. Preserve history without confirming stale data.
+    drop(restarted);
+    other
+        .file
+        .write_all(prompt(3, "We changed the database to FirDB.").as_bytes())?;
+    let held = db.recall(&other_scope, Lens::default()).await?;
+    assert!(held.awaiting_transcript && held.answers.is_empty() && held.summary.is_empty());
+    assert_eq!(held.evidence, updated.evidence);
+    let all = db.recall_all(Lens::default()).await?;
+    assert!(
+        all.iter()
+            .any(|view| view.project == other_scope && view == &held)
+    );
+    assert!(
+        all.iter()
+            .any(|view| view.project == private_scope && view == &released)
+    );
+    let mut resumed = Follower::start()?;
+    let refreshed = resumed.wait(&db, &other_scope, 3, false).await?;
+    assert_eq!(refreshed.answers[0].value.as_deref(), Some("FirDB"));
+    drop((resumed, other, personal, second, first));
     fs::remove_dir(dir)?;
     Ok(())
 }
